@@ -871,4 +871,70 @@ public class TestRealmBase {
         Assert.assertFalse(mapRealm.hasResourcePermission(
                 request, response, constraintsPost, null));
     }
+
+
+    /*
+     * CVE-2018-1304 / Bug 62067. A security constraint with a URL pattern of
+     * "" maps to the context root and must be applied to requests for the
+     * context root.
+     */
+    @Test
+    public void testEmptyUrlPatternContextRoot() throws IOException {
+        // Create a constraint for ROLE1 on the context root
+        SecurityConstraint constraint = new SecurityConstraint();
+        constraint.addAuthRole(ROLE1);
+        SecurityCollection collection = new SecurityCollection();
+        collection.addPatternDecoded("");
+        constraint.addCollection(collection);
+
+        TesterMapRealm mapRealm = new TesterMapRealm();
+
+        // Set up the mock request and response
+        TesterRequest request = new TesterRequest();
+        Response response = new TesterResponse();
+        Context context = request.getContext();
+        context.addSecurityRole(ROLE1);
+        request.getMappingData().context = context;
+
+        // Create the principals
+        List<String> userRoles1 = new ArrayList<>();
+        userRoles1.add(ROLE1);
+        GenericPrincipal gp1 = new GenericPrincipal(USER1, PWD, userRoles1);
+
+        List<String> userRoles99 = new ArrayList<>();
+        GenericPrincipal gp99 = new GenericPrincipal(USER99, PWD, userRoles99);
+
+        // Add the constraint to the context
+        context.addConstraint(constraint);
+
+        request.setMethod("GET");
+
+        // Request for the context root
+        request.getMappingData().requestPath.setString("/");
+        SecurityConstraint[] constraintsRoot =
+                mapRealm.findSecurityConstraints(request, context);
+        Assert.assertNotNull(constraintsRoot);
+        Assert.assertEquals(1, constraintsRoot.length);
+
+        request.setUserPrincipal(null);
+        Assert.assertFalse(mapRealm.hasResourcePermission(
+                request, response, constraintsRoot, null));
+        request.setUserPrincipal(gp1);
+        Assert.assertTrue(mapRealm.hasResourcePermission(
+                request, response, constraintsRoot, null));
+        request.setUserPrincipal(gp99);
+        Assert.assertFalse(mapRealm.hasResourcePermission(
+                request, response, constraintsRoot, null));
+
+        // Empty request path is treated as the context root
+        request.getMappingData().requestPath.setString("");
+        SecurityConstraint[] constraintsEmpty =
+                mapRealm.findSecurityConstraints(request, context);
+        Assert.assertNotNull(constraintsEmpty);
+        Assert.assertEquals(1, constraintsEmpty.length);
+
+        // The constraint only applies to the context root
+        request.getMappingData().requestPath.setString("/foo");
+        Assert.assertNull(mapRealm.findSecurityConstraints(request, context));
+    }
 }
