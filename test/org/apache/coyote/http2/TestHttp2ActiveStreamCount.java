@@ -56,7 +56,7 @@ public class TestHttp2ActiveStreamCount extends Http2TestBase {
         Http2UpgradeHandler handler = new Http2UpgradeHandler(null, null);
 
         // Client sends HEADERS with the end of stream flag set
-        handler.headersStart(3, true);
+        startHeaders(handler, 3, true);
         handler.receivedEndOfStream(3);
         Stream stream = handler.getStream(3, true);
         // Stream is half closed (remote) so it is still active
@@ -92,11 +92,11 @@ public class TestHttp2ActiveStreamCount extends Http2TestBase {
         Http2UpgradeHandler handler = new Http2UpgradeHandler(null, null);
 
         // Request headers without the end of stream flag
-        handler.headersStart(3, false);
+        startHeaders(handler, 3, false);
         Assert.assertEquals(1, handler.activeRemoteStreamCount.get());
 
         // Trailer fields with the end of stream flag
-        handler.headersStart(3, true);
+        startHeaders(handler, 3, true);
         Assert.assertEquals("Stream added to the active stream count more than once",
                 1, handler.activeRemoteStreamCount.get());
         handler.receivedEndOfStream(3);
@@ -126,7 +126,7 @@ public class TestHttp2ActiveStreamCount extends Http2TestBase {
         Assert.assertEquals(0, handler.activeRemoteStreamCount.get());
 
         // HEADERS frame opens the stream
-        handler.headersStart(3, true);
+        startHeaders(handler, 3, true);
         Assert.assertEquals("Stream created by a PRIORITY frame not added to the active stream count",
                 1, handler.activeRemoteStreamCount.get());
         handler.receivedEndOfStream(3);
@@ -384,6 +384,20 @@ public class TestHttp2ActiveStreamCount extends Http2TestBase {
         readFramesUntil("3-EndOfStream\n");
 
         awaitActiveStreamCount(handler, 0);
+    }
+
+
+    /*
+     * Simulates the receipt of a complete HEADERS block. The stream is added
+     * to the count of active streams once the complete header block has been
+     * received, as Http2UpgradeHandler.headersEnd() does. headersEnd() itself
+     * also dispatches the stream for processing which requires a live
+     * connection so the count is updated directly here.
+     */
+    private static void startHeaders(Http2UpgradeHandler handler, int streamId,
+            boolean endOfStream) throws Exception {
+        handler.headersStart(streamId, endOfStream);
+        handler.getStream(streamId, true).incrementActiveRemoteStreamCount();
     }
 
 
