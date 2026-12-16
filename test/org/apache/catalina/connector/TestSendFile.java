@@ -221,6 +221,115 @@ public class TestSendFile extends TomcatBaseTest {
 
     }
 
+    /*
+     * CVE-2017-5651: sendfile processing that completed quickly could result in
+     * the same Processor being used for multiple requests and responses being
+     * mixed up. Run concurrent keep-alive clients that interleave sendfile and
+     * non-sendfile requests and check each response belongs to its request.
+     */
+    @Test
+    public void testSendfileKeepAliveNoResponseMixUp() throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+
+        Context ctx = tomcat.addContext("", TEMP_DIR);
+
+        final int fileCount = 4;
+        final File[] files = new File[fileCount];
+        for (int i = 0; i < fileCount; i++) {
+            files[i] = generateFile(TEMP_DIR, "-mixup-" + i, 1000 * (i + 1));
+        }
+        try {
+            Tomcat.addServlet(ctx, "mixup", new MixUpServlet(files));
+            ctx.addServletMappingDecoded("/mixup", "mixup");
+
+            tomcat.start();
+
+            final int threadCount = 4;
+            final int iterations = 50;
+            final List<Throwable> exceptions =
+                    java.util.Collections.synchronizedList(new ArrayList<Throwable>());
+            final CountDownLatch latch = new CountDownLatch(threadCount);
+            for (int t = 0; t < threadCount; t++) {
+                final int threadId = t;
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            ByteChunk bc = new ByteChunk();
+                            for (int i = 0; i < iterations; i++) {
+                                int id = (threadId + i) % fileCount;
+                                bc.recycle();
+                                int rc = getUrl("http://localhost:" + getPort() +
+                                        "/mixup?sendfile=true&id=" + id, bc, null);
+                                assertEquals(HttpServletResponse.SC_OK, rc);
+                                assertEquals(1000 * (id + 1), bc.getLength());
+
+                                bc.recycle();
+                                rc = getUrl("http://localhost:" + getPort() +
+                                        "/mixup?id=" + threadId + "-" + i, bc, null);
+                                assertEquals(HttpServletResponse.SC_OK, rc);
+                                assertEquals("plain-" + threadId + "-" + i, bc.toString());
+                            }
+                        } catch (Throwable e) {
+                            e.printStackTrace();
+                            exceptions.add(e);
+                        } finally {
+                            latch.countDown();
+                        }
+                    }
+                }).start();
+            }
+
+            if (!latch.await(60, TimeUnit.SECONDS)) {
+                fail("Requests did not complete");
+            }
+            assertEquals(exceptions.toString(), 0, exceptions.size());
+        } finally {
+            for (File f : files) {
+                f.delete();
+            }
+        }
+    }
+
+
+    private static final class MixUpServlet extends HttpServlet {
+        private static final long serialVersionUID = 1L;
+        private final File[] files;
+
+        MixUpServlet(File[] files) {
+            this.files = files;
+        }
+
+        @Override
+        protected void doGet(HttpServletRequest req, HttpServletResponse resp)
+                throws ServletException, IOException {
+            resp.setContentType("text/plain");
+            resp.setCharacterEncoding("ISO-8859-1");
+            String id = req.getParameter("id");
+            if (Boolean.parseBoolean(req.getParameter("sendfile")) &&
+                    Boolean.TRUE.equals(req.getAttribute(Globals.SENDFILE_SUPPORTED_ATTR))) {
+                File f = files[Integer.parseInt(id)];
+                resp.setContentLengthLong(f.length());
+                req.setAttribute(Globals.SENDFILE_FILENAME_ATTR, f.getAbsolutePath());
+                req.setAttribute(Globals.SENDFILE_FILE_START_ATTR, Long.valueOf(0));
+                req.setAttribute(Globals.SENDFILE_FILE_END_ATTR, Long.valueOf(f.length()));
+            } else if (Boolean.parseBoolean(req.getParameter("sendfile"))) {
+                File f = files[Integer.parseInt(id)];
+                resp.setContentLengthLong(f.length());
+                byte[] c = new byte[8192];
+                try (BufferedInputStream in = new BufferedInputStream(new FileInputStream(f))) {
+                    int len;
+                    while ((len = in.read(c)) > 0) {
+                        resp.getOutputStream().write(c, 0, len);
+                    }
+                }
+            } else {
+                resp.getWriter().print("plain-" + id);
+            }
+        }
+    }
+
+
     private static final class RequestExecutor implements Runnable {
         private final String url;
         private final CountDownLatch latch;
