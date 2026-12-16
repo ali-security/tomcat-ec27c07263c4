@@ -153,6 +153,13 @@ public abstract class AbstractTestResourceSet {
     }
 
     @Test
+    public final void testGetResourceFileWithTrailingSlash() {
+        WebResource webResource =
+                resourceRoot.getResource(getMount() + "/d1/d1-f1.txt/");
+        Assert.assertFalse(webResource.exists());
+    }
+
+    @Test
     public final void testGetResourceCaseSensitive() {
         WebResource webResource =
                 resourceRoot.getResource(getMount() + "/d1/d1-F1.txt");
@@ -461,14 +468,8 @@ public abstract class AbstractTestResourceSet {
     public final void testWriteDirB() {
         WebResource d1 = resourceRoot.getResource(getMount() + "/d1/");
         InputStream is = new ByteArrayInputStream("test".getBytes());
-        if (d1.exists()) {
+        if (d1.exists() || d1.isVirtual()) {
             Assert.assertFalse(resourceRoot.write(getMount() + "/d1/", is, false));
-        } else if (d1.isVirtual()) {
-            Assert.assertTrue(resourceRoot.write(
-                    getMount() + "/d1/", is, false));
-            File file = new File(getBaseDir(), "d1");
-            Assert.assertTrue(file.exists());
-            Assert.assertTrue(file.delete());
         } else {
             Assert.fail("Unhandled condition in unit test");
         }
@@ -502,6 +503,14 @@ public abstract class AbstractTestResourceSet {
             Assert.assertFalse(resourceRoot.write(
                     getMount() + "/" + newFileName, is, false));
         }
+    }
+
+    @Test
+    public final void testWriteWithTrailingSlash() {
+        String newFileName = getNewFileName() + "/";
+        InputStream is = new ByteArrayInputStream("test".getBytes());
+        Assert.assertFalse(resourceRoot.write(
+                getMount() + "/" + newFileName, is, false));
     }
 
     protected abstract String getNewFileName();

@@ -178,6 +178,28 @@ public class TestDefaultServletPut extends TomcatBaseTest {
     }
 
 
+    /*
+     * CVE-2017-12617: a PUT to a path with a trailing '/' must not create a
+     * file with the name minus the trailing '/' (e.g. a JSP that would then
+     * be executed by the JSP servlet).
+     */
+    @Test
+    public void testPutTrailingSlashDoesNotCreateFile() throws Exception {
+        startTomcat();
+
+        String body = "<% out.println(\"pwned\"); %>";
+        String bodyLen = Integer.toString(body.length());
+
+        Assert.assertEquals(HttpServletResponse.SC_CONFLICT,
+                put("/evil.jsp/", null, body, bodyLen));
+        Assert.assertFalse(new File(tempDocBase, "evil.jsp").exists());
+
+        Assert.assertEquals(HttpServletResponse.SC_CONFLICT,
+                put("/dir/evil.jsp/", null, body, bodyLen));
+        Assert.assertFalse(new File(new File(tempDocBase, "dir"), "evil.jsp").exists());
+    }
+
+
     private void startTomcat() throws Exception {
         File dir = new File(tempDocBase, "dir");
         Assert.assertTrue(dir.mkdirs() || dir.isDirectory());
