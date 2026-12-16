@@ -27,6 +27,8 @@ import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -294,6 +296,83 @@ public class TestFormAuthenticator extends TomcatBaseTest {
 
         assertTrue(!originalSessionId.equals(newSessionId));
         client.reset();
+    }
+
+
+    /*
+     * Session fixation (CVE-2019-17563): the session ID must be changed as
+     * soon as the login form is successfully submitted. If it is only changed
+     * when the client follows the redirect to the protected resource, an
+     * attacker who knows (or fixed) the original session ID can follow the
+     * redirect first and obtain the authenticated session.
+     */
+    @Test
+    public void testSessionIdChangedOnLoginSubmitCache() throws Exception {
+        doTestSessionIdChangedOnLoginSubmit(true);
+    }
+
+
+    @Test
+    public void testSessionIdChangedOnLoginSubmitNoCache() throws Exception {
+        doTestSessionIdChangedOnLoginSubmit(false);
+    }
+
+
+    private void doTestSessionIdChangedOnLoginSubmit(boolean cache)
+            throws Exception {
+
+        client = new FormAuthClient(CLIENT_USE_COOKIES, CLIENT_USE_HTTP_11,
+                SERVER_USE_COOKIES, SERVER_CHANGE_SESSID);
+        setAuthenticatorCache(cache);
+
+        // First request for protected resource gets the login page
+        client.doResourceRequest("GET", false, null, null);
+        assertTrue(client.isResponse200());
+        assertTrue(client.isResponseBodyOK(FormAuthClient.LOGIN_REQUIRED));
+        String loginUri = client.extractBodyUri(
+                FormAuthClient.LOGIN_PARAM_TAG,
+                FormAuthClient.LOGIN_RESOURCE);
+        String originalSessionId = client.getSessionId();
+        assertNotNull(originalSessionId);
+        client.reset();
+
+        // Second request replies to the login challenge. The session ID
+        // must be changed by this response.
+        client.doLoginRequest(loginUri);
+        assertTrue("login failed " + client.getResponseLine(),
+                client.isResponse303());
+        String redirectUri = client.getRedirectUri();
+        String authenticatedSessionId = client.getSessionId();
+        assertNotNull(authenticatedSessionId);
+        assertNotEquals(originalSessionId, authenticatedSessionId);
+        client.reset();
+
+        // An attacker that knows the original session ID follows the
+        // redirect first. They must not be authenticated.
+        client.setSessionId(originalSessionId);
+        client.doResourceRequest("GET", true, redirectUri, null);
+        assertTrue(client.isResponse200());
+        assertTrue(client.isResponseBodyOK(FormAuthClient.LOGIN_REQUIRED));
+        client.reset();
+
+        // The legitimate user follows the redirect with the new session ID
+        client.setSessionId(authenticatedSessionId);
+        client.doResourceRequest("GET", true, redirectUri, null);
+        assertTrue(client.isResponse200());
+        assertTrue(client.isResponseBodyOK(FormAuthClient.LOGIN_SUCCESSFUL));
+        client.reset();
+    }
+
+
+    private void setAuthenticatorCache(boolean cache) {
+        Context context = (Context) getTomcatInstance().getHost().findChildren()[0];
+        Valve[] valves = context.getPipeline().getValves();
+        for (Valve valve : valves) {
+            if (valve instanceof AuthenticatorBase) {
+                ((AuthenticatorBase) valve).setCache(cache);
+                break;
+            }
+        }
     }
 
 
