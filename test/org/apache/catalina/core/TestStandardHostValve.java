@@ -130,6 +130,54 @@ public class TestStandardHostValve extends TomcatBaseTest {
         Assert.assertTrue(result.contains("Visit requestDestroyed"));
     }
 
+
+    @Test
+    public void testSRLReceivesRequestFacade() throws Exception {
+        // Set up a container
+        Tomcat tomcat = getTomcatInstance();
+
+        // No file system docBase required
+        Context ctx = tomcat.addContext("", null);
+
+        Tomcat.addServlet(ctx, "report", new ReportServlet());
+        ctx.addServletMappingDecoded("/report/*", "report");
+
+        final List<String> result = new ArrayList<>();
+
+        // Add the request listener that records the type of request it sees
+        ServletRequestListener servletRequestListener = new ServletRequestListener() {
+
+            @Override
+            public void requestDestroyed(ServletRequestEvent sre) {
+                result.add("destroyed:" + isInternal(sre));
+            }
+
+            @Override
+            public void requestInitialized(ServletRequestEvent sre) {
+                result.add("initialized:" + isInternal(sre));
+            }
+
+            private boolean isInternal(ServletRequestEvent sre) {
+                return sre.getServletRequest() instanceof
+                        org.apache.catalina.connector.Request;
+            }
+        };
+        ((StandardContext) ctx).addApplicationEventListener(servletRequestListener);
+
+        tomcat.start();
+
+        ByteChunk bc = new ByteChunk();
+        int rc = getUrl("http://localhost:" + getPort() + "/report/foo", bc, null);
+
+        Assert.assertEquals(200, rc);
+        // Listeners must only ever be exposed to the facade, never to the
+        // internal connector Request object
+        Assert.assertTrue(result.contains("initialized:false"));
+        Assert.assertTrue(result.contains("destroyed:false"));
+        Assert.assertFalse(result.contains("initialized:true"));
+        Assert.assertFalse(result.contains("destroyed:true"));
+    }
+
     private void doTestErrorPageHandling(int error, String report)
             throws Exception {
 

@@ -146,7 +146,7 @@ public class CoyoteAdapter implements Adapter {
                 // this state
                 Context ctxt = request.getMappingData().context;
                 if (ctxt != null) {
-                    ctxt.fireRequestDestroyEvent(request);
+                    ctxt.fireRequestDestroyEvent(request.getRequest());
                 }
                 // Lift any suspension (e.g. if sendError() was used by an async
                 // request) to allow the response to be written to the client
