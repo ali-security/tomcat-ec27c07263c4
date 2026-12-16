@@ -89,6 +89,9 @@ public class TestDigestAuthenticatorB extends TomcatBaseTest {
         collection.addPatternDecoded(targetURI);
         SecurityConstraint sc = new SecurityConstraint();
         sc.addAuthRole(role);
+        // As for an <auth-constraint> in web.xml. Adding the "**" role does
+        // not mark the constraint as an auth constraint.
+        sc.setAuthConstraint(true);
         sc.addCollection(collection);
         ctxt.addConstraint(sc);
 
