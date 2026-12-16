@@ -292,6 +292,65 @@ public class TestSendFile extends TomcatBaseTest {
     }
 
 
+    /*
+     * CVE-2017-5647: a pipelined request that follows a sendfile response must
+     * be processed (and receive its own response) once sendfile completes.
+     */
+    @Test
+    public void testSendfilePipelinedRequest() throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+
+        Context ctx = tomcat.addContext("", TEMP_DIR);
+
+        File file = generateFile(TEMP_DIR, "-pipelined", 8 * 1024 * 1024);
+        try {
+            Tomcat.addServlet(ctx, "mixup", new MixUpServlet(new File[] { file }));
+            ctx.addServletMappingDecoded("/mixup", "mixup");
+
+            tomcat.start();
+
+            try (java.net.Socket socket = new java.net.Socket("localhost", getPort())) {
+                socket.setSoTimeout(10000);
+                java.io.OutputStream os = socket.getOutputStream();
+                String requests =
+                        "GET /mixup?sendfile=true&id=0 HTTP/1.1\r\n" +
+                        "Host: localhost\r\n" +
+                        "\r\n" +
+                        "GET /mixup?id=pipelined HTTP/1.1\r\n" +
+                        "Host: localhost\r\n" +
+                        "Connection: close\r\n" +
+                        "\r\n";
+                os.write(requests.getBytes("ISO-8859-1"));
+                os.flush();
+
+                // Delay reading so the sendfile write can not complete inline
+                Thread.sleep(500);
+
+                java.io.InputStream is = socket.getInputStream();
+                java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int read;
+                try {
+                    while ((read = is.read(buf)) != -1) {
+                        baos.write(buf, 0, read);
+                    }
+                } catch (java.net.SocketTimeoutException ste) {
+                    // Pipelined request was lost - checked below
+                }
+                String response = new String(baos.toByteArray(), "ISO-8859-1");
+                int first = response.indexOf("HTTP/1.1 200");
+                int second = response.indexOf("HTTP/1.1 200", first + 1);
+                org.junit.Assert.assertTrue("No response to first request", first == 0);
+                org.junit.Assert.assertTrue("No response to pipelined request", second > 0);
+                org.junit.Assert.assertTrue("Wrong response to pipelined request",
+                        response.endsWith("plain-pipelined"));
+            }
+        } finally {
+            file.delete();
+        }
+    }
+
+
     private static final class MixUpServlet extends HttpServlet {
         private static final long serialVersionUID = 1L;
         private final File[] files;
