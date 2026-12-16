@@ -713,6 +713,86 @@ public class TestHttp11InputBuffer extends TomcatBaseTest {
     }
 
 
+    @Test
+    public void testInvalidHttp09Method() {
+
+        String[] request = new String[1];
+        request[0] = "POST /test" + SimpleHttpClient.CRLF;
+
+        InvalidClient client = new InvalidClient(request);
+
+        client.doRequest();
+        // The rejected request is answered with a status line as no error
+        // page body is generated for requests rejected at this stage
+        assertTrue(client.getResponseLine(), client.getResponseLine().contains("400"));
+        assertTrue(client.isResponseBodyOK());
+    }
+
+
+    @Test
+    public void testInvalidHttp09MethodHead() {
+
+        String[] request = new String[1];
+        request[0] = "HEAD /test" + SimpleHttpClient.CRLF;
+
+        InvalidClient client = new InvalidClient(request);
+
+        client.doRequest();
+        // The rejected request is answered with a status line as no error
+        // page body is generated for requests rejected at this stage
+        assertTrue(client.getResponseLine(), client.getResponseLine().contains("400"));
+        assertTrue(client.isResponseBodyOK());
+    }
+
+
+    @Test
+    public void testInvalidHttp09MethodNotServiced() throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+
+        Context root = tomcat.addContext("", TEMP_DIR);
+        AnyMethodServlet servlet = new AnyMethodServlet();
+        Tomcat.addServlet(root, "any", servlet);
+        root.addServletMappingDecoded("/any", "any");
+
+        tomcat.start();
+
+        SimpleHttpClient client = new SimpleHttpClient() {
+            @Override
+            public boolean isResponseBodyOK() {
+                return getResponseBody() != null;
+            }
+        };
+        client.setPort(getPort());
+        client.setRequest(new String[] { "POST /any" + SimpleHttpClient.CRLF });
+
+        client.connect();
+        client.processRequest();
+        client.disconnect();
+
+        // The application must not see a non-GET HTTP/0.9 request
+        assertTrue(client.getResponseLine(), client.getResponseLine().contains("400"));
+        assertFalse(client.getResponseBody(), client.getResponseBody().contains("OK"));
+        assertFalse(servlet.invoked);
+    }
+
+
+    private static class AnyMethodServlet extends HttpServlet {
+
+        private static final long serialVersionUID = 1L;
+
+        private volatile boolean invoked = false;
+
+        @Override
+        protected void service(HttpServletRequest req, HttpServletResponse resp)
+                throws ServletException, IOException {
+            invoked = true;
+            resp.setContentType("text/plain");
+            PrintWriter out = resp.getWriter();
+            out.print("OK");
+        }
+    }
+
+
     /**
      * Invalid request test client.
      */
