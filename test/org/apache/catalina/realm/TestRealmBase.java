@@ -34,6 +34,7 @@ import org.apache.catalina.startup.TesterMapRealm;
 import org.apache.tomcat.unittest.TesterContext;
 import org.apache.tomcat.unittest.TesterRequest;
 import org.apache.tomcat.unittest.TesterResponse;
+import org.apache.tomcat.util.buf.MessageBytes;
 import org.apache.tomcat.util.descriptor.web.SecurityCollection;
 import org.apache.tomcat.util.descriptor.web.SecurityConstraint;
 
@@ -889,8 +890,14 @@ public class TestRealmBase {
 
         TesterMapRealm mapRealm = new TesterMapRealm();
 
-        // Set up the mock request and response
-        TesterRequest request = new TesterRequest();
+        // Set up the mock request and response. TesterRequest always reports
+        // the same fixed request path so use the path from the mapping data.
+        TesterRequest request = new TesterRequest() {
+            @Override
+            public MessageBytes getRequestPathMB() {
+                return getMappingData().requestPath;
+            }
+        };
         Response response = new TesterResponse();
         Context context = request.getContext();
         context.addSecurityRole(ROLE1);

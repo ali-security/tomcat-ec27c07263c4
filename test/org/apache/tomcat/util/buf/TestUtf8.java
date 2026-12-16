@@ -563,6 +563,107 @@ public class TestUtf8 {
     }
 
 
+    /*
+     * CVE-2018-1336. When there was insufficient space in the output buffer
+     * for the surrogate pair of a supplementary character, the decoder
+     * reported an overflow without updating the buffer positions. No progress
+     * was made and callers that flush the output and decode again looped
+     * forever.
+     */
+    @Test
+    public void testHarmonyDecoderSupplementaryCharOverflow() {
+        // 'a' followed by U+1F600 (4 bytes, surrogate pair in UTF-16)
+        byte[] input = new byte[] {
+                (byte) 0x61, (byte) 0xF0, (byte) 0x9F, (byte) 0x98, (byte) 0x80 };
+        doTestSupplementaryCharOverflow(ByteBuffer.wrap(input),
+                CharBuffer.allocate(2));
+    }
+
+
+    @Test
+    public void testHarmonyDecoderSupplementaryCharOverflowWithOffset() {
+        // As above but with array backed buffers that have a non-zero
+        // array offset
+        byte[] input = new byte[] { (byte) 0x7A, (byte) 0x7A, (byte) 0x7A,
+                (byte) 0x61, (byte) 0xF0, (byte) 0x9F, (byte) 0x98, (byte) 0x80 };
+        ByteBuffer bb = ByteBuffer.wrap(input);
+        bb.position(3);
+        CharBuffer cb = CharBuffer.allocate(5);
+        cb.position(3);
+        doTestSupplementaryCharOverflow(bb.slice(), cb.slice());
+    }
+
+
+    @Test
+    public void testHarmonyDecoderSupplementaryCharOverflowNoSpace() {
+        // U+1F600 with only a single char of space in the output buffer
+        byte[] input = new byte[] {
+                (byte) 0xF0, (byte) 0x9F, (byte) 0x98, (byte) 0x80 };
+        ByteBuffer bb = ByteBuffer.wrap(input);
+        CharBuffer cb = CharBuffer.allocate(1);
+
+        CharsetDecoder decoder = new Utf8Decoder();
+        CoderResult cr = decoder.decode(bb, cb, true);
+
+        Assert.assertTrue(cr.isOverflow());
+        // Nothing consumed and nothing written so the caller can provide a
+        // larger output buffer and decode the complete sequence
+        Assert.assertEquals(0, bb.position());
+        Assert.assertEquals(0, cb.position());
+
+        CharBuffer larger = CharBuffer.allocate(2);
+        cr = decoder.decode(bb, larger, true);
+        Assert.assertTrue(cr.isUnderflow());
+        Assert.assertEquals(4, bb.position());
+        larger.flip();
+        Assert.assertEquals("\uD83D\uDE00", larger.toString());
+    }
+
+
+    private void doTestSupplementaryCharOverflow(ByteBuffer bb, CharBuffer cb) {
+        Assert.assertEquals(5, bb.remaining());
+        Assert.assertEquals(2, cb.remaining());
+
+        CharsetDecoder decoder = new Utf8Decoder();
+        decoder.onMalformedInput(CodingErrorAction.REPORT);
+        decoder.onUnmappableCharacter(CodingErrorAction.REPORT);
+
+        int bbStart = bb.position();
+        int cbStart = cb.position();
+
+        // The first call has space for 'a' but not for the surrogate pair
+        CoderResult cr = decoder.decode(bb, cb, true);
+        Assert.assertTrue(cr.isOverflow());
+        // 'a' has been consumed and written, the 4 byte sequence has not been
+        // consumed
+        Assert.assertEquals(bbStart + 1, bb.position());
+        Assert.assertEquals(cbStart + 1, cb.position());
+
+        // Flush the output and continue decoding as a caller would. Bound the
+        // number of iterations so a decoder that makes no progress fails the
+        // test rather than looping forever.
+        StringBuilder sb = new StringBuilder();
+        int iterations = 1;
+        while (cr.isOverflow()) {
+            cb.limit(cb.position());
+            cb.position(cbStart);
+            sb.append(cb);
+            cb.clear();
+            cb.position(cbStart);
+            Assert.assertTrue("No progress made decoding", iterations++ < 5);
+            cr = decoder.decode(bb, cb, true);
+            Assert.assertFalse(cr.isError());
+        }
+        cb.limit(cb.position());
+        cb.position(cbStart);
+        sb.append(cb);
+
+        Assert.assertTrue(cr.isUnderflow());
+        Assert.assertFalse(bb.hasRemaining());
+        Assert.assertEquals("a\uD83D\uDE00", sb.toString());
+    }
+
+
     private void doTest(CharsetDecoder decoder, Utf8TestCase testCase,
             int flags) {
 
