@@ -158,10 +158,9 @@ public class TestHttp2ActiveStreamCount extends Http2TestBase {
 
     /*
      * End to end test. A stream that is reset by the server because the
-     * request headers exceed the configured limits must be removed from the
-     * count of active streams. Note that the stream is added to that count as
-     * soon as the HEADERS frame starts to be processed - before the point at
-     * which the limits are found to have been exceeded.
+     * request headers exceed the configured limits must not be left in the
+     * count of active streams. Note that the stream is only added to that
+     * count once the complete header block has been received and validated.
      */
     @Test
     public void testExcessiveHeadersResetReturnsActiveStreamCountToZero() throws Exception {
