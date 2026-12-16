@@ -2722,6 +2722,18 @@ public class Request implements org.apache.catalina.servlet4preview.http.HttpSer
         return parts;
     }
 
+    /**
+     * Adds two long values, throwing ArithmeticException on overflow.
+     * Equivalent to Math.addExact(long, long).
+     */
+    private static long addExact(long x, long y) {
+        long r = x + y;
+        if (((x ^ r) & (y ^ r)) < 0) {
+            throw new ArithmeticException("long overflow");
+        }
+        return r;
+    }
+
     private void parseParts(boolean explicit) {
 
         // Return immediately if the parts have already been parsed
@@ -2801,7 +2813,7 @@ public class Request implements org.apache.catalina.servlet4preview.http.HttpSer
             try {
                 items = upload.parseRequest(new ServletRequestContext(this));
                 int maxPostSize = getConnector().getMaxPostSize();
-                int postSize = 0;
+                long postSize = 0;
                 String enc = getCharacterEncoding();
                 Charset charset = null;
                 if (enc != null) {
@@ -2813,7 +2825,6 @@ public class Request implements org.apache.catalina.servlet4preview.http.HttpSer
                 }
                 for (FileItem item : items) {
                     ApplicationPart part = new ApplicationPart(item, location);
-                    parts.add(part);
                     if (part.getSubmittedFileName() == null) {
                         String name = part.getName();
                         String value = null;
@@ -2839,18 +2850,18 @@ public class Request implements org.apache.catalina.servlet4preview.http.HttpSer
                             // accurate but close enough.
                             if (charset == null) {
                                 // Name length
-                                postSize += name.getBytes().length;
+                                postSize = addExact(postSize, name.getBytes().length);
                             } else {
-                                postSize += name.getBytes(charset).length;
+                                postSize = addExact(postSize, name.getBytes(charset).length);
                             }
                             if (value != null) {
                                 // Equals sign
-                                postSize++;
+                                postSize = addExact(postSize, 1);
                                 // Value length
-                                postSize += part.getSize();
+                                postSize = addExact(postSize, part.getSize());
                             }
                             // Value separator
-                            postSize++;
+                            postSize = addExact(postSize, 1);
                             if (postSize > maxPostSize) {
                                 parameters.setParseFailedReason(FailReason.POST_TOO_LARGE);
                                 throw new IllegalStateException(sm.getString(
@@ -2859,6 +2870,7 @@ public class Request implements org.apache.catalina.servlet4preview.http.HttpSer
                         }
                         parameters.addParameter(name, value);
                     }
+                    parts.add(part);
                 }
 
                 success = true;
