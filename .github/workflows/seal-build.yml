@@ -1,0 +1,390 @@
+# Sealed-libraries build of Apache Tomcat 8.5.11 (tomcat-embed-core).
+# Upstream Tomcat 8.5.x ships no GitHub Actions CI (and no .travis.yml), so this
+# workflow is authored from the project's own build.xml / BUILDING.txt / build.properties.default:
+#   build: `ant package embed-jars`   (embed-jars needs annotations-api.jar that only package builds)
+#   test:  `ant test` with one connector enabled per leg (execute.test.nio / nio2 / apr)
+# The release jar's manifest says Ant 1.9.6, Created-By 1.7.0_80, X-Compile-Target-JDK 1.7, so the
+# artifact build job uses JDK 7 (Zulu 7; Oracle 7u80 is not redistributable) + Ant 1.9.6. The test
+# legs use JDK 8, the JDK BUILDING.txt of this release asks for, with Ant 1.9.6;
+# tomcat-native 1.2.10 (build.properties.default).
+name: seal-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "Space-separated test class names (e.g. TestRequest TestHttp11InputBuffer); empty = full suite"
+        required: false
+        default: ""
+
+env:
+  ANT_VERSION: "1.9.6"
+  BUILD_JAVA_VERSION: "7"
+  JAVA_VERSION: "8.0.372+7"
+  TCNATIVE_VERSION: "1.2.10"
+  TCNATIVE_SHA1: "0433ac736eae19ccae9eee50cdfdd5cc45523a2a"
+  OPENSSL_VERSION: "1.0.2u"
+  OPENSSL_SHA256: "ecd0c6ffb493dd06707d38b14bb4d8c2288bb7033735606569d8f90f89669d16"
+  CURL: "curl -fsSL --retry 12 --retry-delay 30 --retry-max-time 900 --retry-all-errors --connect-timeout 30"
+  LC_ALL: C.UTF-8
+  LANG: C.UTF-8
+  ANT_OPTS: "-Xmx2g"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # JDK 7 like the release (Created-By 1.7.0_80): javac 8 with -target 1.7 links against the
+      # JDK 8 class library (e.g. ConcurrentHashMap.keySet() -> KeySetView), changing the bytecode.
+      # setup-java's zulu resolver no longer lists Java 7, so fetch Azul's last Zulu 7 build
+      # (7u352) from its CDN and hand it to setup-java as a local JDK file.
+      - name: Download Zulu ${{ env.BUILD_JAVA_VERSION }}
+        run: |
+          $CURL -o "$RUNNER_TEMP/zulu7.tar.gz" "https://cdn.azul.com/zulu/bin/zulu7.56.0.11-ca-jdk7.0.352-linux_x64.tar.gz"
+          echo "8a7387c1ed151474301b6553c6046f865dc6c1e1890bcf106acc2780c55727c8  $RUNNER_TEMP/zulu7.tar.gz" | sha256sum -c -
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: jdkfile
+          jdkFile: ${{ runner.temp }}/zulu7.tar.gz
+          java-version: ${{ env.BUILD_JAVA_VERSION }}
+          architecture: x64
+          cache: ''
+
+      # Ant keeps every build dependency under base.path (~/tomcat-build-libs) and skips a download
+      # when the file is already there; the versions all live in build.properties.default.
+      - uses: actions/cache@v4
+        with:
+          path: ~/tomcat-build-libs
+          key: tomcat-build-libs-8.5.11-${{ runner.os }}-${{ hashFiles('build.properties.default') }}
+
+      - name: Install Ant ${{ env.ANT_VERSION }}
+        run: |
+          $CURL -o "$RUNNER_TEMP/ant.tgz" "https://archive.apache.org/dist/ant/binaries/apache-ant-${ANT_VERSION}-bin.tar.gz"
+          tar -xzf "$RUNNER_TEMP/ant.tgz" -C "$RUNNER_TEMP"
+          # The runner image exports ANT_HOME for its own Ant; override it so the pinned launcher really runs.
+          echo "ANT_HOME=$RUNNER_TEMP/apache-ant-${ANT_VERSION}" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/apache-ant-${ANT_VERSION}/bin" >> "$GITHUB_PATH"
+
+      # build.properties.default of 8.5.11 points at plain-http Maven Central (now HTTPS-only),
+      # a dead bintray URL (objenesis) and SourceForge, and build.xml downloads without retries.
+      # Prefetch the exact pinned versions into base.path with retries; Ant then skips its downloads.
+      - name: Prefetch build and test dependencies
+        run: |
+          L="$HOME/tomcat-build-libs"; mkdir -p "$L"
+          M=https://repo1.maven.org/maven2
+          get() { # <dest> <url>
+            if [ ! -s "$1" ]; then mkdir -p "$(dirname "$1")"; $CURL -o "$1.part" "$2"; mv "$1.part" "$1"; fi
+          }
+          if [ ! -f "$L/commons-daemon-1.0.15/commons-daemon-1.0.15.jar" ]; then
+            $CURL -o "$RUNNER_TEMP/cd.tgz" "https://archive.apache.org/dist/commons/daemon/binaries/commons-daemon-1.0.15-bin.tar.gz"
+            tar -xzf "$RUNNER_TEMP/cd.tgz" -C "$L"
+          fi
+          get "$L/commons-daemon-1.0.15/commons-daemon-1.0.15-native-src.tar.gz" "https://archive.apache.org/dist/commons/daemon/source/commons-daemon-1.0.15-native-src.tar.gz"
+          get "$L/tomcat-native-${TCNATIVE_VERSION}/tomcat-native.tar.gz" "https://archive.apache.org/dist/tomcat/tomcat-connectors/native/${TCNATIVE_VERSION}/source/tomcat-native-${TCNATIVE_VERSION}-src.tar.gz"
+          echo "${TCNATIVE_SHA1}  $L/tomcat-native-${TCNATIVE_VERSION}/tomcat-native.tar.gz" | sha1sum -c -
+          get "$L/ecj-4.5.1/ecj-4.5.1.jar" "https://archive.eclipse.org/eclipse/downloads/drops4/R-4.5.1-201509040015/ecj-4.5.1.jar"
+          echo "92e6a7910262bf158b5c3ef98fce48f2a12585cfa93c2bf5125dc1044757db30f31c885ff58415013c906e7af6672efb4bed418fd766187cd5281ccaea2b911b  $L/ecj-4.5.1/ecj-4.5.1.jar" | sha512sum -c -
+          get "$L/junit-4.11/junit-4.11.jar" "$M/junit/junit/4.11/junit-4.11.jar"
+          get "$L/hamcrest-1.3/hamcrest-core-1.3.jar" "$M/org/hamcrest/hamcrest-core/1.3/hamcrest-core-1.3.jar"
+          get "$L/easymock-3.2/easymock-3.2.jar" "$M/org/easymock/easymock/3.2/easymock-3.2.jar"
+          get "$L/objenesis-1.2/objenesis-1.2.jar" "$M/org/objenesis/objenesis/1.2/objenesis-1.2.jar"
+          # cglib-nodep 2.2.3 was never published to Maven Central; SourceForge is build.properties.default's own source.
+          get "$L/cglib-2.2.3/cglib-nodep-2.2.3.jar" "https://downloads.sourceforge.net/cglib/cglib-nodep-2.2.3.jar"
+          echo "55fe8bdc2498987c03e81f48a45183ee88e8fb75846d4b13b3b6e04fede24758f6ead32a23650173ae7dcb31e05b83f5e249580a1c881b554903cd4cb9b1e327  $L/cglib-2.2.3/cglib-nodep-2.2.3.jar" | sha512sum -c -
+          test -f "$L/commons-daemon-1.0.15/commons-daemon-1.0.15.jar"
+          ls -lR "$L" | grep -E '\.(jar|tar\.gz)$'
+
+      # execute.validate=false: keeps the Checkstyle gate (a style check that never executes code)
+      # off explicitly; build.properties.default of 8.5.11 already defaults it to false.
+      - name: Build (ant package embed-jars)
+        run: |
+          printf 'base.path=%s\nexecute.validate=false\n' "$HOME/tomcat-build-libs" > build.properties
+          ant -version
+          java -version
+          ant -noinput package embed-jars
+          mkdir -p seal-dist
+          cp output/embed/tomcat-embed-core.jar seal-dist/tomcat-embed-core-8.5.11.jar
+          ls -l seal-dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tomcat-embed-core-8.5.11
+          path: seal-dist/tomcat-embed-core-8.5.11.jar
+          if-no-files-found: error
+
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        connector: [nio, nio2, apr]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: ''
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/tomcat-build-libs
+          key: tomcat-build-libs-8.5.11-${{ runner.os }}-${{ hashFiles('build.properties.default') }}
+
+      - name: Install Ant ${{ env.ANT_VERSION }}
+        run: |
+          $CURL -o "$RUNNER_TEMP/ant.tgz" "https://archive.apache.org/dist/ant/binaries/apache-ant-${ANT_VERSION}-bin.tar.gz"
+          tar -xzf "$RUNNER_TEMP/ant.tgz" -C "$RUNNER_TEMP"
+          echo "ANT_HOME=$RUNNER_TEMP/apache-ant-${ANT_VERSION}" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/apache-ant-${ANT_VERSION}/bin" >> "$GITHUB_PATH"
+
+      - name: Prefetch build and test dependencies
+        run: |
+          L="$HOME/tomcat-build-libs"; mkdir -p "$L"
+          M=https://repo1.maven.org/maven2
+          get() { # <dest> <url>
+            if [ ! -s "$1" ]; then mkdir -p "$(dirname "$1")"; $CURL -o "$1.part" "$2"; mv "$1.part" "$1"; fi
+          }
+          if [ ! -f "$L/commons-daemon-1.0.15/commons-daemon-1.0.15.jar" ]; then
+            $CURL -o "$RUNNER_TEMP/cd.tgz" "https://archive.apache.org/dist/commons/daemon/binaries/commons-daemon-1.0.15-bin.tar.gz"
+            tar -xzf "$RUNNER_TEMP/cd.tgz" -C "$L"
+          fi
+          get "$L/commons-daemon-1.0.15/commons-daemon-1.0.15-native-src.tar.gz" "https://archive.apache.org/dist/commons/daemon/source/commons-daemon-1.0.15-native-src.tar.gz"
+          get "$L/tomcat-native-${TCNATIVE_VERSION}/tomcat-native.tar.gz" "https://archive.apache.org/dist/tomcat/tomcat-connectors/native/${TCNATIVE_VERSION}/source/tomcat-native-${TCNATIVE_VERSION}-src.tar.gz"
+          echo "${TCNATIVE_SHA1}  $L/tomcat-native-${TCNATIVE_VERSION}/tomcat-native.tar.gz" | sha1sum -c -
+          get "$L/ecj-4.5.1/ecj-4.5.1.jar" "https://archive.eclipse.org/eclipse/downloads/drops4/R-4.5.1-201509040015/ecj-4.5.1.jar"
+          echo "92e6a7910262bf158b5c3ef98fce48f2a12585cfa93c2bf5125dc1044757db30f31c885ff58415013c906e7af6672efb4bed418fd766187cd5281ccaea2b911b  $L/ecj-4.5.1/ecj-4.5.1.jar" | sha512sum -c -
+          get "$L/junit-4.11/junit-4.11.jar" "$M/junit/junit/4.11/junit-4.11.jar"
+          get "$L/hamcrest-1.3/hamcrest-core-1.3.jar" "$M/org/hamcrest/hamcrest-core/1.3/hamcrest-core-1.3.jar"
+          get "$L/easymock-3.2/easymock-3.2.jar" "$M/org/easymock/easymock/3.2/easymock-3.2.jar"
+          get "$L/objenesis-1.2/objenesis-1.2.jar" "$M/org/objenesis/objenesis/1.2/objenesis-1.2.jar"
+          # cglib-nodep 2.2.3 was never published to Maven Central; SourceForge is build.properties.default's own source.
+          get "$L/cglib-2.2.3/cglib-nodep-2.2.3.jar" "https://downloads.sourceforge.net/cglib/cglib-nodep-2.2.3.jar"
+          echo "55fe8bdc2498987c03e81f48a45183ee88e8fb75846d4b13b3b6e04fede24758f6ead32a23650173ae7dcb31e05b83f5e249580a1c881b554903cd4cb9b1e327  $L/cglib-2.2.3/cglib-nodep-2.2.3.jar" | sha512sum -c -
+          test -f "$L/commons-daemon-1.0.15/commons-daemon-1.0.15.jar"
+          ls -lR "$L" | grep -E '\.(jar|tar\.gz)$'
+
+
+      - name: Install APR development package
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libapr1-dev build-essential
+
+      - uses: actions/cache@v4
+        id: native-cache
+        with:
+          path: ~/native
+          key: native-openssl${{ env.OPENSSL_VERSION }}-tcnative${{ env.TCNATIVE_VERSION }}-${{ runner.os }}-${{ runner.arch }}-ubuntu-24.04-jdk${{ env.JAVA_VERSION }}
+
+      # The APR connector leg (and the APR-backed SSL tests) need the tomcat-native library this
+      # release pins (tomcat-native.version=1.2.10). 8.5.11's OpenSSL cipher tests (TesterOpenSSL)
+      # know OpenSSL up to 1.1.0 and were run upstream against 1.0.2, and tcnative 1.2.10 predates
+      # OpenSSL 3, so both use a private OpenSSL 1.0.2u build.
+      - name: Build OpenSSL ${{ env.OPENSSL_VERSION }} and tomcat-native ${{ env.TCNATIVE_VERSION }}
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        run: |
+          N="$HOME/native"
+          $CURL -o "$RUNNER_TEMP/openssl.tgz" "https://www.openssl.org/source/old/1.0.2/openssl-${OPENSSL_VERSION}.tar.gz"
+          echo "${OPENSSL_SHA256}  $RUNNER_TEMP/openssl.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/openssl.tgz" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/openssl-${OPENSSL_VERSION}"
+          ./config shared --prefix="$N/openssl" --openssldir="$N/openssl/ssl" "-Wl,-rpath,$N/openssl/lib" > /dev/null
+          make depend > /dev/null 2>&1
+          make > /dev/null 2>&1
+          make install_sw > /dev/null
+          "$N/openssl/bin/openssl" version
+          tar -xzf "$HOME/tomcat-build-libs/tomcat-native-${TCNATIVE_VERSION}/tomcat-native.tar.gz" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/tomcat-native-${TCNATIVE_VERSION}-src/native"
+          LDFLAGS="-Wl,-rpath,$N/openssl/lib" ./configure --with-apr=/usr/bin/apr-1-config \
+            --with-java-home="$JAVA_HOME" --with-ssl="$N/openssl" --prefix="$N/tcnative" > /dev/null
+          make -j"$(nproc)" > /dev/null
+          make install > /dev/null
+
+      - name: Show native libraries
+        run: |
+          ls -l "$HOME/native/tcnative/lib"
+          "$HOME/native/openssl/bin/openssl" version
+
+      # The certificates committed in 8.5.11 (test/org/apache/tomcat/util/net) expired in Feb 2017
+      # (CA in Feb 2021), so every TLS test fails with certificate_expired. Regenerate the same PKI
+      # (same DNs, aliases ca/tomcat/user1, storepass changeit, copy1 keypass tomcatpass; see
+      # keystore-info.txt / TesterSupport) with long validity. Test-only files, never in the jar.
+      - name: Regenerate expired test certificates
+        working-directory: test/org/apache/tomcat/util/net
+        run: |
+          SP=changeit; KP=tomcatpass; DAYS=7300
+          tmp=$(mktemp -d)
+          openssl req -x509 -newkey rsa:2048 -sha256 -days $DAYS -nodes \
+            -keyout "$tmp/ca-key.pem" -out "$tmp/ca-cert.pem" -subj "/C=US/CN=ca-test.tomcat.apache.org"
+          rm -f ca.jks
+          keytool -importcert -noprompt -storetype JKS -alias ca -file "$tmp/ca-cert.pem" -keystore ca.jks -storepass $SP
+          leaf() { # <name> <cn> [ext]
+            local name=$1 cn=$2 ext=${3:-}
+            openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$tmp/$name-key.pem"
+            printf 'basicConstraints=CA:FALSE\n' > "$tmp/$name.ext"
+            if [ -n "$ext" ]; then printf '%s\n' "$ext" >> "$tmp/$name.ext"; fi
+            openssl req -new -key "$tmp/$name-key.pem" -sha256 -subj "/C=US/CN=$cn" -out "$tmp/$name.csr"
+            openssl x509 -req -in "$tmp/$name.csr" -CA "$tmp/ca-cert.pem" -CAkey "$tmp/ca-key.pem" \
+              -CAcreateserial -sha256 -days $DAYS -extfile "$tmp/$name.ext" -out "$tmp/$name-cert.pem"
+          }
+          jks() { # <name> <alias> <store> <keypass>
+            local name=$1 alias=$2 store=$3 keypass=$4
+            cat "$tmp/$name-cert.pem" "$tmp/ca-cert.pem" > "$tmp/$name-chain.pem"
+            openssl pkcs12 -export -in "$tmp/$name-chain.pem" -inkey "$tmp/$name-key.pem" -name $alias \
+              -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1 \
+              -passout pass:$SP -out "$tmp/$name.p12"
+            rm -f "$store"
+            keytool -importkeystore -noprompt -srckeystore "$tmp/$name.p12" -srcstoretype PKCS12 \
+              -srcstorepass $SP -srcalias $alias -destkeystore "$store" -deststoretype JKS \
+              -deststorepass $SP -destkeypass $keypass -destalias $alias
+          }
+          leaf localhost localhost "subjectAltName=DNS:localhost,IP:127.0.0.1"
+          leaf user1 user1 ""
+          jks localhost tomcat localhost.jks $SP
+          jks localhost tomcat localhost-copy1.jks $KP
+          jks user1 user1 user1.jks $SP
+          cp "$tmp/localhost-cert.pem" localhost-cert.pem
+          cp "$tmp/localhost-key.pem" localhost-key.pem
+          head -1 localhost-key.pem
+          rm -rf "$tmp"
+          openssl x509 -in localhost-cert.pem -noout -subject -enddate
+
+      - name: Configure build.properties (${{ matrix.connector }} connector)
+        run: |
+          C="${{ matrix.connector }}"
+          on() { [ "$C" = "$1" ] && echo true || echo false; }
+          cat > build.properties <<EOF
+          base.path=$HOME/tomcat-build-libs
+          execute.validate=false
+          execute.test.nio=$(on nio)
+          execute.test.nio2=$(on nio2)
+          execute.test.apr=$(on apr)
+          test.apr.loc=$HOME/native/tcnative/lib
+          test.openssl.path=$HOME/native/openssl/bin/openssl
+          test.threads=4
+          test.verbose=false
+          EOF
+          sed -i 's/^ *//' build.properties
+          cat build.properties
+
+      # Full suite (== `ant test` restricted to this leg's connector; the `test` target fails the
+      # build on any error/failure). Performance suites run in the next step with test.threads=1,
+      # as their timing thresholds assume an idle host.
+      - name: Test (${{ matrix.connector }})
+        run: |
+          ant -version
+          if [ -n "${{ inputs.test-filter }}" ]; then
+            names=""
+            for c in ${{ inputs.test-filter }}; do names="$names **/$c.java"; done
+            ant -noinput test -Dtest.name="$names"
+          else
+            ant -noinput test -Dtest.excludePerformance=true
+          fi
+
+      - name: Test Performance suites serially (${{ matrix.connector }})
+        if: ${{ inputs.test-filter == '' }}
+        run: |
+          ant -noinput test -Dtest.threads=1 -Dtest.name="**/Test*Performance.java"
+
+      - name: Test summary (${{ matrix.connector }})
+        if: always()
+        run: |
+          python3 - output/build/logs test <<'PY'
+          import glob, os, re, sys
+          logs, srcroot = sys.argv[1], sys.argv[2]
+          files = sorted(glob.glob(os.path.join(logs, "TEST-*.txt")))
+          tot = dict(suites=0, tests=0, fail=0, err=0, skip=0)
+          skips, bad = [], []
+
+          def src_reason(cls, meth):
+              path = os.path.join(srcroot, cls.split("$")[0].replace(".", "/") + ".java")
+              if not os.path.exists(path):
+                  return "source not found"
+              lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+              meth = re.sub(r"\[.*\]$", "", meth)
+              def ann(idx):
+                  out = []
+                  j = idx - 1
+                  while j >= 0 and j >= idx - 12:
+                      s = lines[j].strip()
+                      if s.startswith("@") or s.startswith("//") or s.startswith("*") or s.startswith("/*"):
+                          out.insert(0, s)
+                          j -= 1
+                          continue
+                      break
+                  return out
+              for i, l in enumerate(lines):
+                  if re.search(r"\bvoid\s+" + re.escape(meth) + r"\s*\(", l):
+                      a = ann(i)
+                      if any(x.startswith("@Ignore") for x in a):
+                          return "@Ignore on method: " + " ".join(a)
+                      body = []
+                      for k in range(i + 1, min(len(lines), i + 80)):
+                          if re.match(r"^    (public|private|protected|@)", lines[k]):
+                              break
+                          if re.search(r"Assume\.|assume[A-Z]", lines[k]):
+                              body.append(lines[k].strip())
+                      if body:
+                          return "assumption not met: " + " | ".join(body)
+                      break
+              for i, l in enumerate(lines):
+                  if re.search(r"\bclass\s+" + re.escape(cls.split(".")[-1].split("$")[0]) + r"\b", l):
+                      a = ann(i)
+                      if any(x.startswith("@Ignore") for x in a):
+                          return "@Ignore on class: " + " ".join(a)
+                      break
+              asm = [l.strip() for l in lines if re.search(r"Assume\.|assume[A-Z]", l)]
+              if asm:
+                  return "assumption in class setup not met: " + " | ".join(asm[:3])
+              return "no reason given in source"
+
+          for f in files:
+              txt = open(f, encoding="utf-8", errors="replace").read()
+              m = re.search(r"^Testsuite: (\S+)", txt, re.M)
+              s = re.search(r"Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)", txt)
+              if not m or not s:
+                  bad.append(os.path.basename(f))
+                  continue
+              suite = m.group(1)
+              t, fa, er, sk = map(int, s.groups())
+              tot["suites"] += 1; tot["tests"] += t; tot["fail"] += fa; tot["err"] += er; tot["skip"] += sk
+              print(f"SUITE {suite} tests={t} failures={fa} errors={er} skipped={sk}")
+              cur = None
+              tl = txt.splitlines()
+              for i, line in enumerate(tl):
+                  mc = re.match(r"^Testcase: (.+?) took ", line)
+                  if mc:
+                      cur = mc.group(1)
+                      continue
+                  ms = re.match(r"^\s+SKIPPED:?\s*(.*)$", line)
+                  if ms and cur is not None:
+                      msg = ms.group(1).strip()
+                      if not msg or re.match(r"^(got: |Expected: |AssumptionViolated|null$)", msg):
+                          extra = src_reason(suite, cur)
+                          msg = (msg + " -- " if msg else "") + extra
+                      skips.append(f"SKIPPED {suite} :: {cur} -- reason: {msg}")
+                  if re.match(r"^\s+(FAILED|Caused an ERROR)", line) and cur is not None:
+                      detail = tl[i + 1].strip() if i + 1 < len(tl) else ""
+                      print(f"FAILED {suite} :: {cur} -- {detail}")
+          print()
+          print("=== Skipped tests (with reasons) ===")
+          for s in skips:
+              print(s)
+          if bad:
+              print("Unparsed report files:", " ".join(bad))
+          passed = tot["tests"] - tot["fail"] - tot["err"] - tot["skip"]
+          print()
+          print(f"TOTALS connector=${{ matrix.connector }} suites={tot['suites']} tests={tot['tests']} passed={passed} "
+                f"failures={tot['fail']} errors={tot['err']} skipped={tot['skip']}")
+          if tot["tests"] == 0:
+              print("ERROR: no tests were executed")
+              sys.exit(1)
+          if tot["fail"] or tot["err"]:
+              sys.exit(1)
+          PY
