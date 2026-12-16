@@ -204,28 +204,34 @@ public class TestHttp2ActiveStreamCount extends Http2TestBase {
         http2Protocol.setMaxHeaderCount(10);
         Http2UpgradeHandler handler = startAndConnect(1);
 
-        // Too many headers. The server resets each stream.
-        for (int streamId = 3; streamId < 9; streamId += 2) {
+        /*
+         * Too many headers. The server resets each such stream. Each one is
+         * followed by a valid request since the parser only resets a stream for
+         * excessive headers once a previous header block (if any) has been
+         * completed normally.
+         */
+        for (int streamId = 3; streamId < 15; streamId += 4) {
             sendGetRequestWithCustomHeaders(streamId, 20, 32);
 
             parser.readFrame(true);
             Assert.assertEquals(streamId + "-RST-[" + Http2Error.ENHANCE_YOUR_CALM.getCode() + "]\n",
                     output.getTrace());
             output.clearTrace();
+
+            awaitActiveStreamCount(handler, 0);
+
+            // There are no active streams so a new stream must not be refused
+            int nextStreamId = streamId + 2;
+            sendSimpleGetRequest(nextStreamId);
+            parser.readFrame(true);
+            Assert.assertFalse("New stream refused when there are no active streams: " +
+                    output.getTrace(), output.getTrace().startsWith(nextStreamId + "-RST-"));
+            parser.readFrame(true);
+            Assert.assertEquals(getSimpleResponseTrace(nextStreamId), output.getTrace());
+            output.clearTrace();
+
+            awaitActiveStreamCount(handler, 0);
         }
-
-        awaitActiveStreamCount(handler, 0);
-
-        // There are no active streams so a new stream must not be refused
-        sendSimpleGetRequest(9);
-        parser.readFrame(true);
-        Assert.assertFalse("New stream refused when there are no active streams: " +
-                output.getTrace(), output.getTrace().startsWith("9-RST-"));
-        parser.readFrame(true);
-        Assert.assertEquals(getSimpleResponseTrace(9), output.getTrace());
-        output.clearTrace();
-
-        awaitActiveStreamCount(handler, 0);
     }
 
 
