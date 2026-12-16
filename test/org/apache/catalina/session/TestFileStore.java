@@ -109,6 +109,45 @@ public class TestFileStore {
     }
 
 
+    /*
+     * CVE-2021-25329: the path traversal check must not be bypassed by a
+     * directory whose name starts with the name of the storage directory
+     * (e.g. "store-evil" for a storage directory "store").
+     */
+    @Test
+    public void testLoadSiblingPrefixPathTraversal() throws Exception {
+        File evilDir = new File(baseDir, "store-evil");
+        createStore(evilDir).save(createSession("payload"));
+        Assert.assertTrue(new File(evilDir, "payload.session").isFile());
+
+        Assert.assertNull(fileStore.load("../store-evil/payload"));
+    }
+
+
+    @Test
+    public void testRemoveSiblingPrefixPathTraversal() throws Exception {
+        File evilDir = new File(baseDir, "store-evil");
+        createStore(evilDir).save(createSession("victim"));
+        File victim = new File(evilDir, "victim.session");
+        Assert.assertTrue(victim.isFile());
+
+        fileStore.remove("../store-evil/victim");
+
+        Assert.assertTrue(victim.isFile());
+    }
+
+
+    @Test
+    public void testSaveSiblingPrefixPathTraversal() throws Exception {
+        File evilDir = new File(baseDir, "store-evil");
+        Assert.assertTrue(evilDir.mkdirs());
+
+        fileStore.save(createSession("../store-evil/written"));
+
+        Assert.assertFalse(new File(evilDir, "written.session").exists());
+    }
+
+
     private FileStore createStore(File directory) {
         FileStore store = new FileStore();
         store.setManager(manager);

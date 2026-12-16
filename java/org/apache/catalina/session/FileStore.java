@@ -353,7 +353,7 @@ public final class FileStore extends StoreBase {
         File canonicalFile = file.getCanonicalFile();
 
         // Check the file is within the storage directory
-        if (!canonicalFile.getPath().startsWith(storageDir.getCanonicalPath())) {
+        if (!canonicalFile.toPath().startsWith(storageDir.getCanonicalFile().toPath())) {
             log.warn(sm.getString("fileStore.invalid", file.getPath(), id));
             return null;
         }
