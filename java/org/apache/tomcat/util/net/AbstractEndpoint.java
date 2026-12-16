@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -192,6 +193,17 @@ public abstract class AbstractEndpoint<S> {
 
     // ----------------------------------------------------------------- Properties
 
+    private boolean strictSni = true;
+
+    public boolean getStrictSni() {
+        return strictSni;
+    }
+
+    public void setStrictSni(boolean strictSni) {
+        this.strictSni = strictSni;
+    }
+
+
     private String defaultSSLHostConfigName = SSLHostConfig.DEFAULT_SSL_HOST_NAME;
     public String getDefaultSSLHostConfigName() {
         return defaultSSLHostConfigName;
@@ -270,6 +282,62 @@ public abstract class AbstractEndpoint<S> {
             throw new IllegalStateException();
         }
         return result;
+    }
+
+
+    /**
+     * Check if two host names share the same SSLHostConfig.
+     *
+     * @param sniHostName the host name from SNI, null if SNI is not in use
+     * @param protocolHostName the host name from the protocol
+     * @return true if SNI is not checked, if both host names use the same SSLHostConfig
+     *    configuration, if there is no SNI and the protocol host name uses the default
+     *    SSLHostConfig configuration, and false otherwise
+     */
+    public boolean checkSni(String sniHostName, String protocolHostName) {
+        if (!strictSni || !isSSLEnabled()) {
+            return true;
+        }
+        /*
+         * The SSLHostConfig used for the TLS handshake was selected using the SNI host name exactly
+         * as provided by the client. Virtual hosts are mapped ignoring case so the SSLHostConfig of
+         * the protocol host name has to be found ignoring case as well else a host name that only
+         * differs by case could be used to reach a virtual host that has a different SSLHostConfig.
+         */
+        return getSSLHostConfig(sniHostName) == getSSLHostConfigIgnoreCase(protocolHostName);
+    }
+
+
+    private SSLHostConfig getSSLHostConfigIgnoreCase(String hostName) {
+        if (hostName != null) {
+            // First choice - direct match
+            SSLHostConfig result = sslHostConfigs.get(hostName);
+            if (result != null) {
+                return result;
+            }
+            String wildcardHostName = null;
+            int indexOfDot = hostName.indexOf('.');
+            if (indexOfDot > -1) {
+                wildcardHostName = "*" + hostName.substring(indexOfDot);
+            }
+            SSLHostConfig wildcardResult = null;
+            for (Map.Entry<String,SSLHostConfig> entry : sslHostConfigs.entrySet()) {
+                String key = entry.getKey();
+                if (key.equalsIgnoreCase(hostName)) {
+                    // Second choice - direct match ignoring case
+                    return entry.getValue();
+                }
+                if (wildcardResult == null && key.equalsIgnoreCase(wildcardHostName)) {
+                    wildcardResult = entry.getValue();
+                }
+            }
+            if (wildcardResult != null) {
+                // Third choice - wildcard match ignoring case
+                return wildcardResult;
+            }
+        }
+        // Fall-back. Use the default
+        return getSSLHostConfig(null);
     }
 
 

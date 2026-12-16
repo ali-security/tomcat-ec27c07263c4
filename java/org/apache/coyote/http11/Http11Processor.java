@@ -1102,6 +1102,16 @@ public class Http11Processor extends AbstractProcessor {
 
         parseHost(valueMB);
 
+        // Match host name with SNI if required
+        if (!endpoint.checkSni(socketWrapper.getSniHostName(), request.serverName().toString())) {
+            // 400 - Bad request
+            response.setStatus(400);
+            setErrorState(ErrorState.CLOSE_CLEAN, null);
+            if (log.isDebugEnabled()) {
+                log.debug(sm.getString("http11processor.request.sni"));
+            }
+        }
+
         if (!contentDelimitation) {
             // If there's no content length
             // (broken HTTP/1.0 or HTTP/1.1), assume

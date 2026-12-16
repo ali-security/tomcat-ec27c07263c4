@@ -297,6 +297,11 @@ public class Stream extends AbstractStream implements HeaderEmitter {
             } else {
                 coyoteRequest.serverName().setString(value);
             }
+            // Match host name with SNI if required
+            if (!handler.checkSni(coyoteRequest.serverName().getString())) {
+                headerStateErrorMsg = sm.getString("stream.host.sni", getConnectionId(),
+                        getIdentifier(), value, handler.getSniHostName());
+            }
             break;
         }
         case "cookie": {
@@ -342,7 +347,14 @@ public class Stream extends AbstractStream implements HeaderEmitter {
     }
 
 
-    final boolean receivedEndOfHeaders() {
+    final boolean receivedEndOfHeaders() throws StreamException {
+        // Every request has to provide an authority so the request can be
+        // matched with the SNI host name
+        if (coyoteRequest.serverName().isNull()) {
+            throw new StreamException(sm.getString("stream.header.required",
+                    getConnectionId(), getIdentifier()), Http2Error.PROTOCOL_ERROR,
+                    getIdentifier().intValue());
+        }
         // Cookie headers need to be concatenated into a single header
         // See RFC 7540 8.1.2.5
         // Can only do this once the headers are fully received
