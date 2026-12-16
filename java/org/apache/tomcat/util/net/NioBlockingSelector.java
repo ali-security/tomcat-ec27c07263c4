@@ -84,6 +84,10 @@ public class NioBlockingSelector {
      */
     public int write(ByteBuffer buf, NioChannel socket, long writeTimeout)
             throws IOException {
+        if (socket.getIOChannel() == null || socket.getPoller() == null) {
+            // The socket wrapper has been closed
+            throw new ClosedChannelException();
+        }
         SelectionKey key = socket.getIOChannel().keyFor(socket.getPoller().getSelector());
         if ( key == null ) throw new IOException("Key no longer registered");
         KeyReference reference = keyReferenceStack.pop();
@@ -98,6 +102,11 @@ public class NioBlockingSelector {
         try {
             while ( (!timedout) && buf.hasRemaining()) {
                 if (keycount > 0) { //only write if we were registered for a write
+                    if (att != null && att.getSocket() != socket) {
+                        // The socket wrapper has been closed and the NioChannel
+                        // may have been re-used for a new connection.
+                        throw new ClosedChannelException();
+                    }
                     int cnt = socket.write(buf); //write the data
                     if (cnt == -1)
                         throw new EOFException();
@@ -156,6 +165,10 @@ public class NioBlockingSelector {
      * @throws IOException if an IO Exception occurs in the underlying socket logic
      */
     public int read(ByteBuffer buf, NioChannel socket, long readTimeout) throws IOException {
+        if (socket.getIOChannel() == null || socket.getPoller() == null) {
+            // The socket wrapper has been closed
+            throw new ClosedChannelException();
+        }
         SelectionKey key = socket.getIOChannel().keyFor(socket.getPoller().getSelector());
         if ( key == null ) throw new IOException("Key no longer registered");
         KeyReference reference = keyReferenceStack.pop();
@@ -170,6 +183,11 @@ public class NioBlockingSelector {
         try {
             while(!timedout) {
                 if (keycount > 0) { //only read if we were registered for a read
+                    if (att != null && att.getSocket() != socket) {
+                        // The socket wrapper has been closed and the NioChannel
+                        // may have been re-used for a new connection.
+                        throw new ClosedChannelException();
+                    }
                     read = socket.read(buf);
                     if (read != 0) {
                         break;
@@ -246,7 +264,13 @@ public class NioBlockingSelector {
             if ( key == null ) return;
             NioChannel nch = key.getSocket();
             final SocketChannel ch = nch.getIOChannel();
-            if ( ch == null ) return;
+            if ( ch == null ) {
+                // The socket wrapper has been closed. Wake up any waiting
+                // thread so it can detect the closure.
+                if (SelectionKey.OP_WRITE==(ops&SelectionKey.OP_WRITE)) countDown(key.getWriteLatch());
+                if (SelectionKey.OP_READ==(ops&SelectionKey.OP_READ))countDown(key.getReadLatch());
+                return;
+            }
 
             Runnable r = new Runnable() {
                 @Override

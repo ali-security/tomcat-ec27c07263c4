@@ -26,6 +26,7 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.channels.CancelledKeyException;
+import java.nio.channels.ClosedChannelException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.NetworkChannel;
 import java.nio.channels.SelectionKey;
@@ -502,23 +503,29 @@ public class NioEndpoint extends AbstractJsseEndpoint<NioChannel> {
     }
 
 
-    private void close(NioChannel socket, SelectionKey key) {
+    private void close(SocketWrapperBase<NioChannel> socketWrapper, SelectionKey key) {
         try {
-            if (socket.getPoller().cancelledKey(key) != null) {
-                // SocketWrapper (attachment) was removed from the
-                // key - recycle the key. This can only happen once
-                // per attempted closure so it is used to determine
-                // whether or not to return the key to the cache.
-                // We do NOT want to do this more than once - see BZ
-                // 57340 / 57943.
-                if (running && !paused) {
-                    if (!nioChannels.push(socket)) {
-                        socket.free();
-                    }
-                }
+            Poller poller = ((NioSocketWrapper) socketWrapper).getPoller();
+            if (poller != null) {
+                // Removes the SocketWrapper (attachment) from the key. This
+                // can only happen once per attempted closure.
+                poller.cancelledKey(key);
             }
         } catch (Exception x) {
             log.error("",x);
+        } finally {
+            // Closing the socket wrapper returns the NioChannel to the cache.
+            // The socket wrapper guarantees that this happens at most once
+            // even if the socket is closed multiple times and/or concurrently
+            // as the same NioChannel must never be placed in the cache twice.
+            // See BZ 57340 / 57943.
+            try {
+                socketWrapper.close();
+            } catch (Exception e) {
+                if (log.isDebugEnabled()) {
+                    log.debug(sm.getString("endpoint.debug.socketCloseFail"), e);
+                }
+            }
         }
     }
 
@@ -558,16 +565,36 @@ public class NioEndpoint extends AbstractJsseEndpoint<NioChannel> {
                     log.error(sm.getString("endpoint.nio.registerFail"), x);
                 }
             } else {
+                if (this.socketWrapper != null && this.socketWrapper.getSocket() != socket) {
+                    // The socket wrapper this event was created for has been
+                    // closed and the NioChannel may have been returned to the
+                    // cache and re-used for a new connection. This event must
+                    // not affect any new connection. Nothing to do.
+                    return;
+                }
+                if (socket.getIOChannel() == null || socket.getPoller() == null) {
+                    // The socket wrapper has been closed and no longer has an
+                    // associated NioChannel. Nothing to do.
+                    return;
+                }
                 final SelectionKey key = socket.getIOChannel().keyFor(socket.getPoller().getSelector());
                 try {
                     if (key == null) {
                         // The key was cancelled (e.g. due to socket closure)
                         // and removed from the selector while it was being
-                        // processed. Count down the connections at this point
-                        // since it won't have been counted down when the socket
-                        // closed.
-                        socket.socketWrapper.getEndpoint().countDownConnection();
-                        ((NioSocketWrapper) socket.socketWrapper).closed = true;
+                        // processed. Close the socket wrapper at this point
+                        // (which will count down the connection) if it hasn't
+                        // already been closed.
+                        SocketWrapperBase<NioChannel> closeWrapper = this.socketWrapper;
+                        if (closeWrapper == null) {
+                            closeWrapper = socket.socketWrapper;
+                        }
+                        try {
+                            if (closeWrapper != null) {
+                                closeWrapper.close();
+                            }
+                        } catch (Exception ignore) {
+                        }
                     } else {
                         final NioSocketWrapper socketWrapper = (NioSocketWrapper) key.attachment();
                         if (socketWrapper != null) {
@@ -646,8 +673,12 @@ public class NioEndpoint extends AbstractJsseEndpoint<NioChannel> {
          */
         public void add(final NioChannel socket, final int interestOps) {
             PollerEvent r = eventCache.pop();
-            if ( r==null) r = new PollerEvent(socket,null,interestOps);
-            else r.reset(socket,null,interestOps);
+            // Record the socket wrapper the event is for so that, if that
+            // wrapper is closed and the NioChannel re-used for a new
+            // connection before the event is processed, the event is ignored.
+            NioSocketWrapper socketWrapper = (NioSocketWrapper) socket.socketWrapper;
+            if ( r==null) r = new PollerEvent(socket,socketWrapper,interestOps);
+            else r.reset(socket,socketWrapper,interestOps);
             addEvent(r);
             if (close) {
                 NioEndpoint.NioSocketWrapper ka = (NioEndpoint.NioSocketWrapper)socket.getAttachment();
@@ -725,27 +756,20 @@ public class NioEndpoint extends AbstractJsseEndpoint<NioChannel> {
                         }
                     }
                 }
+                // Closing the socket wrapper closes the NioChannel and any
+                // sendfile resources, counts down the connection and returns
+                // the NioChannel to the cache. The socket wrapper ensures that
+                // this happens at most once regardless of how many times, or
+                // from how many threads, the socket is closed.
                 try {
                     if (ka!=null) {
-                        ka.getSocket().close(true);
+                        ka.close();
                     }
                 } catch (Exception e){
                     if (log.isDebugEnabled()) {
                         log.debug(sm.getString(
                                 "endpoint.debug.socketCloseFail"), e);
                     }
-                }
-                try {
-                    if (ka != null && ka.getSendfileData() != null
-                            && ka.getSendfileData().fchannel != null
-                            && ka.getSendfileData().fchannel.isOpen()) {
-                        ka.getSendfileData().fchannel.close();
-                    }
-                } catch (Exception ignore) {
-                }
-                if (ka != null) {
-                    countDownConnection();
-                    ka.closed = true;
                 }
             } catch (Throwable e) {
                 ExceptionUtils.handleThrowable(e);
@@ -924,7 +948,7 @@ public class NioEndpoint extends AbstractJsseEndpoint<NioChannel> {
                             if (log.isDebugEnabled()) {
                                 log.debug("Send file connection is being closed");
                             }
-                            close(sc, sk);
+                            close(socketWrapper, sk);
                             break;
                         }
                         case PIPELINED: {
@@ -932,7 +956,7 @@ public class NioEndpoint extends AbstractJsseEndpoint<NioChannel> {
                                 log.debug("Connection is keep alive, processing pipe-lined data");
                             }
                             if (!processSocket(socketWrapper, SocketEvent.OPEN_READ, true)) {
-                                close(sc, sk);
+                                close(socketWrapper, sk);
                             }
                             break;
                         }
@@ -960,13 +984,13 @@ public class NioEndpoint extends AbstractJsseEndpoint<NioChannel> {
             } catch (IOException x) {
                 if (log.isDebugEnabled()) log.debug("Unable to complete sendfile request:", x);
                 if (!calledByProcessor && sc != null) {
-                    close(sc, sk);
+                    close(socketWrapper, sk);
                 }
                 return SendfileState.ERROR;
             } catch (Throwable t) {
                 log.error("", t);
                 if (!calledByProcessor && sc != null) {
-                    close(sc, sk);
+                    close(socketWrapper, sk);
                 }
                 return SendfileState.ERROR;
             }
@@ -1064,12 +1088,13 @@ public class NioEndpoint extends AbstractJsseEndpoint<NioChannel> {
         private volatile SendfileData sendfileData = null;
         private volatile long lastRead = System.currentTimeMillis();
         private volatile long lastWrite = lastRead;
-        private volatile boolean closed = false;
+        private final SynchronizedStack<NioChannel> nioChannels;
 
         public NioSocketWrapper(NioChannel channel, NioEndpoint endpoint) {
             super(channel, endpoint);
             pool = endpoint.getSelectorPool();
             socketBufferHandler = channel.getBufHandler();
+            nioChannels = endpoint.nioChannels;
         }
 
         public Poller getPoller() { return poller;}
@@ -1193,14 +1218,50 @@ public class NioEndpoint extends AbstractJsseEndpoint<NioChannel> {
 
 
         @Override
-        public void close() throws IOException {
-            getSocket().close();
+        protected void doClose() {
+            if (log.isDebugEnabled()) {
+                log.debug("Calling [" + getEndpoint() + "].closeSocket([" + this + "])");
+            }
+            try {
+                getEndpoint().countDownConnection();
+                if (getSocket().isOpen()) {
+                    getSocket().close(true);
+                }
+                if (getEndpoint().running && !getEndpoint().paused) {
+                    if (nioChannels == null || !nioChannels.push(getSocket())) {
+                        getSocket().free();
+                    }
+                }
+            } catch (Throwable e) {
+                ExceptionUtils.handleThrowable(e);
+                if (log.isDebugEnabled()) {
+                    log.error(sm.getString("endpoint.debug.channelCloseFail"), e);
+                }
+            } finally {
+                // The NioChannel may now be re-used for a new connection so
+                // ensure this socket wrapper no longer references it or its
+                // buffers.
+                socketBufferHandler = SocketBufferHandler.EMPTY;
+                bufferedWrites.clear();
+                reset(NioChannel.CLOSED_NIO_CHANNEL);
+            }
+            try {
+                SendfileData data = getSendfileData();
+                if (data != null && data.fchannel != null && data.fchannel.isOpen()) {
+                    data.fchannel.close();
+                }
+            } catch (Throwable e) {
+                ExceptionUtils.handleThrowable(e);
+                if (log.isDebugEnabled()) {
+                    log.error(sm.getString("endpoint.sendfile.closeError"), e);
+                }
+            }
         }
 
 
         @Override
         public boolean isClosed() {
-            return closed || !getSocket().isOpen();
+            return closed.get() || !getSocket().isOpen();
         }
 
 
@@ -1213,6 +1274,9 @@ public class NioEndpoint extends AbstractJsseEndpoint<NioChannel> {
         private int fillReadBuffer(boolean block, ByteBuffer to) throws IOException {
             int nRead;
             NioChannel channel = getSocket();
+            if (channel == NioChannel.CLOSED_NIO_CHANNEL) {
+                throw new ClosedChannelException();
+            }
             if (block) {
                 Selector selector = null;
                 try {
@@ -1244,6 +1308,9 @@ public class NioEndpoint extends AbstractJsseEndpoint<NioChannel> {
 
         @Override
         protected void doWrite(boolean block, ByteBuffer from) throws IOException {
+            if (getSocket() == NioChannel.CLOSED_NIO_CHANNEL) {
+                throw new ClosedChannelException();
+            }
             long writeTimeout = getWriteTimeout();
             Selector selector = null;
             try {
@@ -1295,28 +1362,23 @@ public class NioEndpoint extends AbstractJsseEndpoint<NioChannel> {
         @Override
         public SendfileState processSendfile(SendfileDataBase sendfileData) {
             setSendfileData((SendfileData) sendfileData);
-            SelectionKey key = getSocket().getIOChannel().keyFor(
-                    getSocket().getPoller().getSelector());
+            NioChannel socket = getSocket();
+            if (socket == NioChannel.CLOSED_NIO_CHANNEL) {
+                return SendfileState.ERROR;
+            }
+            SelectionKey key = socket.getIOChannel().keyFor(
+                    socket.getPoller().getSelector());
             // Might as well do the first write on this thread
-            return getSocket().getPoller().processSendfile(key, this, true);
+            return socket.getPoller().processSendfile(key, this, true);
         }
 
 
         @Override
         protected void populateRemoteAddr() {
-            InetAddress inetAddr = getSocket().getIOChannel().socket().getInetAddress();
-            if (inetAddr != null) {
-                remoteAddr = inetAddr.getHostAddress();
-            }
-        }
-
-
-        @Override
-        protected void populateRemoteHost() {
-            InetAddress inetAddr = getSocket().getIOChannel().socket().getInetAddress();
-            if (inetAddr != null) {
-                remoteHost = inetAddr.getHostName();
-                if (remoteAddr == null) {
+            SocketChannel sc = getSocket().getIOChannel();
+            if (sc != null) {
+                InetAddress inetAddr = sc.socket().getInetAddress();
+                if (inetAddr != null) {
                     remoteAddr = inetAddr.getHostAddress();
                 }
             }
@@ -1324,32 +1386,59 @@ public class NioEndpoint extends AbstractJsseEndpoint<NioChannel> {
 
 
         @Override
+        protected void populateRemoteHost() {
+            SocketChannel sc = getSocket().getIOChannel();
+            if (sc != null) {
+                InetAddress inetAddr = sc.socket().getInetAddress();
+                if (inetAddr != null) {
+                    remoteHost = inetAddr.getHostName();
+                    if (remoteAddr == null) {
+                        remoteAddr = inetAddr.getHostAddress();
+                    }
+                }
+            }
+        }
+
+
+        @Override
         protected void populateRemotePort() {
-            remotePort = getSocket().getIOChannel().socket().getPort();
+            SocketChannel sc = getSocket().getIOChannel();
+            if (sc != null) {
+                remotePort = sc.socket().getPort();
+            }
         }
 
 
         @Override
         protected void populateLocalName() {
-            InetAddress inetAddr = getSocket().getIOChannel().socket().getLocalAddress();
-            if (inetAddr != null) {
-                localName = inetAddr.getHostName();
+            SocketChannel sc = getSocket().getIOChannel();
+            if (sc != null) {
+                InetAddress inetAddr = sc.socket().getLocalAddress();
+                if (inetAddr != null) {
+                    localName = inetAddr.getHostName();
+                }
             }
         }
 
 
         @Override
         protected void populateLocalAddr() {
-            InetAddress inetAddr = getSocket().getIOChannel().socket().getLocalAddress();
-            if (inetAddr != null) {
-                localAddr = inetAddr.getHostAddress();
+            SocketChannel sc = getSocket().getIOChannel();
+            if (sc != null) {
+                InetAddress inetAddr = sc.socket().getLocalAddress();
+                if (inetAddr != null) {
+                    localAddr = inetAddr.getHostAddress();
+                }
             }
         }
 
 
         @Override
         protected void populateLocalPort() {
-            localPort = getSocket().getIOChannel().socket().getLocalPort();
+            SocketChannel sc = getSocket().getIOChannel();
+            if (sc != null) {
+                localPort = sc.socket().getLocalPort();
+            }
         }
 
 
@@ -1408,7 +1497,16 @@ public class NioEndpoint extends AbstractJsseEndpoint<NioChannel> {
         @Override
         protected void doRun() {
             NioChannel socket = socketWrapper.getSocket();
-            SelectionKey key = socket.getIOChannel().keyFor(socket.getPoller().getSelector());
+            // If the socket wrapper has been closed the NioChannel will have
+            // been replaced with CLOSED_NIO_CHANNEL and the original NioChannel
+            // may have been re-used for a new connection. Never derive a key
+            // from a channel that may belong to a different connection.
+            SocketChannel socketChannel = socket.getIOChannel();
+            Poller socketPoller = socket.getPoller();
+            SelectionKey key = null;
+            if (socketChannel != null && socketPoller != null) {
+                key = socketChannel.keyFor(socketPoller.getSelector());
+            }
 
             try {
                 int handshake = -1;
@@ -1451,22 +1549,22 @@ public class NioEndpoint extends AbstractJsseEndpoint<NioChannel> {
                         state = getHandler().process(socketWrapper, event);
                     }
                     if (state == SocketState.CLOSED) {
-                        close(socket, key);
+                        close(socketWrapper, key);
                     }
                 } else if (handshake == -1 ) {
-                    close(socket, key);
+                    close(socketWrapper, key);
                 } else if (handshake == SelectionKey.OP_READ){
                     socketWrapper.registerReadInterest();
                 } else if (handshake == SelectionKey.OP_WRITE){
                     socketWrapper.registerWriteInterest();
                 }
             } catch (CancelledKeyException cx) {
-                socket.getPoller().cancelledKey(key);
+                close(socketWrapper, key);
             } catch (VirtualMachineError vme) {
                 ExceptionUtils.handleThrowable(vme);
             } catch (Throwable t) {
                 log.error("", t);
-                socket.getPoller().cancelledKey(key);
+                close(socketWrapper, key);
             } finally {
                 socketWrapper = null;
                 event = null;

@@ -22,6 +22,7 @@ import java.nio.channels.CompletionHandler;
 import java.util.Iterator;
 import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock.WriteLock;
@@ -37,8 +38,10 @@ public abstract class SocketWrapperBase<E> {
 
     protected static final StringManager sm = StringManager.getManager(SocketWrapperBase.class);
 
-    private final E socket;
+    private E socket;
     private final AbstractEndpoint<E> endpoint;
+
+    protected final AtomicBoolean closed = new AtomicBoolean(false);
 
     // Volatile because I/O and setting the timeout values occurs on a different
     // thread to the thread checking the timeout.
@@ -103,6 +106,10 @@ public abstract class SocketWrapperBase<E> {
 
     public E getSocket() {
         return socket;
+    }
+
+    protected void reset(E closedSocket) {
+        socket = closedSocket;
     }
 
     public AbstractEndpoint<E> getEndpoint() {
@@ -350,8 +357,31 @@ public abstract class SocketWrapperBase<E> {
     }
 
 
-    public abstract void close() throws IOException;
-    public abstract boolean isClosed();
+    /**
+     * Close the socket wrapper. The underlying socket will be closed (and, if
+     * applicable, returned to the endpoint's cache) at most once regardless of
+     * how many times, or from how many threads, this method is called.
+     *
+     * @throws IOException Never thrown. Retained for compatibility.
+     */
+    public void close() throws IOException {
+        if (closed.compareAndSet(false, true)) {
+            doClose();
+        }
+    }
+
+    /**
+     * Perform the actual close. The closed atomic boolean guarantees this will
+     * be called only once per wrapper.
+     */
+    protected abstract void doClose();
+
+    /**
+     * @return true if the wrapper has been closed
+     */
+    public boolean isClosed() {
+        return closed.get();
+    }
 
     /**
      * Writes the provided data to the socket, buffering any remaining data if
