@@ -44,6 +44,7 @@ import javax.servlet.http.HttpServletResponse;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
@@ -238,6 +239,95 @@ public class TestStandardWrapper extends TomcatBaseTest {
         assertTrue(bc.toString().contains("00-OK"));
     }
 
+    /*
+     * CVE-2018-1305. Constraints defined by @ServletSecurity apply to the URL
+     * patterns of the annotated Servlet and to every URL below them. They must
+     * be enforced from the start of the web application, not only once the
+     * annotated Servlet has been loaded.
+     */
+    @Test
+    public void testSecurityAnnotationsAppliedBeforeServletLoad() throws Exception {
+        // Setup Tomcat instance
+        Tomcat tomcat = getTomcatInstance();
+
+        // No file system docBase required
+        Context ctx = tomcat.addContext("", null);
+
+        // Annotated (deny all) Servlet that covers /protected/*
+        Wrapper denyWrapper =
+                Tomcat.addServlet(ctx, "deny", DenyAllServlet.class.getName());
+        ctx.addServletMappingDecoded("/protected/*", "deny");
+
+        // Unannotated Servlet that serves a URL below /protected/
+        Tomcat.addServlet(ctx, "other", TestServlet.class.getName());
+        ctx.addServletMappingDecoded("/protected/other", "other");
+
+        tomcat.start();
+
+        // The annotated Servlet has not been loaded
+        assertNull(denyWrapper.getServlet());
+
+        ByteChunk bc = new ByteChunk();
+        int rc;
+        rc = getUrl("http://localhost:" + getPort() + "/protected/other",
+                bc, null, null);
+
+        // The URL is covered by the deny all constraint of DenyAllServlet
+        assertTrue(bc.getLength() > 0);
+        assertEquals(403, rc);
+
+        // The constraint was not triggered by loading the annotated Servlet
+        assertNull(denyWrapper.getServlet());
+
+        bc.recycle();
+        rc = getUrl("http://localhost:" + getPort() + "/protected/foo",
+                bc, null, null);
+        assertTrue(bc.getLength() > 0);
+        assertEquals(403, rc);
+    }
+
+    @Test
+    public void testSecurityAnnotationsAddServletClassBeforeServletLoad()
+            throws Exception {
+        doTestSecurityAnnotationsAddServletBeforeServletLoad(false);
+    }
+
+    @Test
+    public void testSecurityAnnotationsCreateServletBeforeServletLoad()
+            throws Exception {
+        doTestSecurityAnnotationsAddServletBeforeServletLoad(true);
+    }
+
+    private void doTestSecurityAnnotationsAddServletBeforeServletLoad(
+            boolean useCreateServlet) throws Exception {
+
+        // Setup Tomcat instance
+        Tomcat tomcat = getTomcatInstance();
+
+        // No file system docBase required
+        Context ctx = tomcat.addContext("", null);
+
+        ctx.addServletContainerInitializer(
+                new PrefixConstraintSCI(useCreateServlet), null);
+
+        tomcat.start();
+
+        ByteChunk bc = new ByteChunk();
+        int rc;
+        rc = getUrl("http://localhost:" + getPort() + "/protected/other",
+                bc, null, null);
+
+        // The URL is covered by the deny all constraint of DenyAllServlet
+        assertTrue(bc.getLength() > 0);
+        assertEquals(403, rc);
+
+        bc.recycle();
+        rc = getUrl("http://localhost:" + getPort() + "/unprotected",
+                bc, null, null);
+        assertEquals("OK", bc.toString());
+        assertEquals(200, rc);
+    }
+
     private void doTestSecurityAnnotationsAddServlet(boolean useCreateServlet)
             throws Exception {
 
@@ -404,6 +494,34 @@ public class TestStandardWrapper extends TomcatBaseTest {
             }
             ServletRegistration.Dynamic r = ctx.addServlet("servlet", s);
             r.addMapping("/");
+        }
+    }
+
+    public static class PrefixConstraintSCI implements ServletContainerInitializer {
+
+        private final boolean createServlet;
+
+        public PrefixConstraintSCI(boolean createServlet) {
+            this.createServlet = createServlet;
+        }
+
+        @Override
+        public void onStartup(Set<Class<?>> c, ServletContext ctx)
+                throws ServletException {
+            // Annotated (deny all) Servlet that covers /protected/*
+            ServletRegistration.Dynamic deny;
+            if (createServlet) {
+                Servlet s = ctx.createServlet(DenyAllServlet.class);
+                deny = ctx.addServlet("deny", s);
+            } else {
+                deny = ctx.addServlet("deny", DenyAllServlet.class);
+            }
+            deny.addMapping("/protected/*");
+
+            // Unannotated Servlet that serves a URL below /protected/
+            ServletRegistration.Dynamic other =
+                    ctx.addServlet("other", TestServlet.class);
+            other.addMapping("/protected/other", "/unprotected");
         }
     }
 
