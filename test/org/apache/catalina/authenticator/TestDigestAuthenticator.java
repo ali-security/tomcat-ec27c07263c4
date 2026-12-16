@@ -332,7 +332,7 @@ public class TestDigestAuthenticator extends TomcatBaseTest {
                                     ":" H(A2)
                                    ) <">
      */
-    private static String buildDigestResponse(String user, String pwd,
+    static String buildDigestResponse(String user, String pwd,
             String uri, String realm, String nonce, String opaque, String nc,
             String cnonce, String qop) {
 
