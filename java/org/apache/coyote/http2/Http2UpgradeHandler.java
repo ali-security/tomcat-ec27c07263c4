@@ -33,6 +33,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import javax.servlet.http.WebConnection;
@@ -153,6 +154,14 @@ public class Http2UpgradeHandler extends AbstractStream implements InternalHttpU
     private int maxHeaderSize = Constants.DEFAULT_MAX_HEADER_SIZE;
     private int maxTrailerCount = Constants.DEFAULT_MAX_TRAILER_COUNT;
     private int maxTrailerSize = Constants.DEFAULT_MAX_TRAILER_SIZE;
+
+    // Track 'overhead' frames vs 'request' frames. A client that repeatedly
+    // opens streams and then immediately resets them (HTTP/2 rapid reset)
+    // causes the server to do work that the client never has to wait for.
+    // Each new request reduces the count, each reset received increases it.
+    // The connection is closed if the count exceeds zero.
+    private final AtomicLong overheadCount = new AtomicLong(-10);
+    private int overheadResetFactor = Http2Protocol.DEFAULT_OVERHEAD_RESET_FACTOR;
 
 
     public Http2UpgradeHandler(Adapter adapter, Request coyoteRequest) {
@@ -338,6 +347,12 @@ public class Http2UpgradeHandler extends AbstractStream implements InternalHttpU
                                 sendStreamReset(se);
                             } else {
                                 stream.close(se);
+                            }
+                        } finally {
+                            if (isOverheadLimitExceeded()) {
+                                throw new ConnectionException(
+                                        sm.getString("upgradeHandler.tooMuchOverhead", connectionId),
+                                        Http2Error.ENHANCE_YOUR_CALM);
                             }
                         }
                     }
@@ -1167,6 +1182,21 @@ public class Http2UpgradeHandler extends AbstractStream implements InternalHttpU
     }
 
 
+    private void reduceOverheadCount() {
+        overheadCount.decrementAndGet();
+    }
+
+
+    private void increaseOverheadCount(int factor) {
+        overheadCount.addAndGet(factor);
+    }
+
+
+    boolean isOverheadLimitExceeded() {
+        return overheadCount.get() > 0;
+    }
+
+
     // ------------------------------------------- Configuration getters/setters
 
     public long getReadTimeout() {
@@ -1256,6 +1286,16 @@ public class Http2UpgradeHandler extends AbstractStream implements InternalHttpU
 
     public int getMaxTrailerSize() {
         return maxTrailerSize;
+    }
+
+
+    public void setOverheadResetFactor(int overheadResetFactor) {
+        this.overheadResetFactor = overheadResetFactor;
+    }
+
+
+    public int getOverheadResetFactor() {
+        return overheadResetFactor;
     }
 
 
@@ -1423,6 +1463,8 @@ public class Http2UpgradeHandler extends AbstractStream implements InternalHttpU
         Stream stream = getStream(streamId, connectionState.get().isNewStreamAllowed());
         if (stream != null && stream.isActive()) {
             if (stream.receivedEndOfHeaders()) {
+                // A new request is not overhead
+                reduceOverheadCount();
                 processStreamOnContainerThread(stream);
             }
         }
@@ -1438,6 +1480,7 @@ public class Http2UpgradeHandler extends AbstractStream implements InternalHttpU
 
     @Override
     public void reset(int streamId, long errorCode) throws Http2Exception  {
+        increaseOverheadCount(getOverheadResetFactor());
         Stream stream = getStream(streamId, true);
         stream.checkState(FrameType.RST);
         stream.receiveReset(errorCode);
