@@ -26,6 +26,7 @@ import javax.servlet.http.HttpServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
@@ -35,7 +36,9 @@ import static org.junit.Assert.fail;
 import org.junit.Test;
 
 import org.apache.catalina.Context;
+import org.apache.catalina.Session;
 import org.apache.catalina.Valve;
+import org.apache.catalina.session.StandardSession;
 import org.apache.catalina.startup.SimpleHttpClient;
 import org.apache.catalina.startup.TesterMapRealm;
 import org.apache.catalina.startup.TesterServlet;
@@ -373,6 +376,41 @@ public class TestFormAuthenticator extends TomcatBaseTest {
                 break;
             }
         }
+    }
+
+
+    /*
+     * Open redirect (CVE-2023-41080): a request URI that starts with "//"
+     * must not be turned into a protocol relative redirect (to a different
+     * host) once the user has authenticated.
+     */
+    @Test
+    public void testSavedRequestURLNotProtocolRelative() {
+        doTestSavedRequestURL("//evil.example.com/foo", null,
+                "/evil.example.com/foo");
+        doTestSavedRequestURL("///evil.example.com/foo", "a=b",
+                "/evil.example.com/foo?a=b");
+        doTestSavedRequestURL("////evil.example.com", null,
+                "/evil.example.com");
+        doTestSavedRequestURL("//", null, "/");
+        doTestSavedRequestURL("/", null, "/");
+        doTestSavedRequestURL("/examples/foo//bar", "x=//y",
+                "/examples/foo//bar?x=//y");
+    }
+
+
+    private void doTestSavedRequestURL(String requestURI, String queryString,
+            String expected) {
+        FormAuthenticator authenticator = new FormAuthenticator();
+        Session session = new StandardSession(null);
+        SavedRequest saved = new SavedRequest();
+        saved.setRequestURI(requestURI);
+        saved.setQueryString(queryString);
+        session.setNote(Constants.FORM_REQUEST_NOTE, saved);
+
+        String url = authenticator.savedRequestURL(session);
+        assertEquals(expected, url);
+        assertFalse(url, url.startsWith("//"));
     }
 
 
