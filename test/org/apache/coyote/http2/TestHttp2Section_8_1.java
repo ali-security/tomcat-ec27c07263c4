@@ -197,6 +197,70 @@ public class TestHttp2Section_8_1 extends Http2TestBase {
     }
 
 
+    /*
+     * CVE-2024-24549: once a header error has been detected (and the stream
+     * reset) at the end of a frame, any further CONTINUATION frames for that
+     * header block must be swallowed rather than processed - and rejected -
+     * again.
+     */
+    @Test
+    public void testHeaderErrorThenContinuationFrames() throws Exception {
+        http2Connect();
+
+        List<Header> headers = new ArrayList<>(3);
+        headers.add(new Header(":method", "GET"));
+        headers.add(new Header(":path", "/simple"));
+        headers.add(new Header("x-test", "test"));
+
+        byte[] headersFrameHeader = new byte[9];
+        ByteBuffer headersPayload = ByteBuffer.allocate(128);
+
+        buildSimpleGetRequestPart1(headersFrameHeader, headersPayload, headers , 3);
+        // No end of stream, no end of headers
+        headersFrameHeader[4] = 0x00;
+
+        writeFrame(headersFrameHeader, headersPayload);
+
+        // Pseudo header after a regular header triggers a stream error
+        headers.clear();
+        headers.add(new Header(":authority", "localhost:" + getPort()));
+        headersPayload.clear();
+
+        buildSimpleGetRequestPart2(headersFrameHeader, headersPayload, headers , 3);
+        // No end of headers
+        headersFrameHeader[4] = 0x00;
+
+        writeFrame(headersFrameHeader, headersPayload);
+
+        // More continuation frames for the same header block
+        ByteBuffer emptyPayload = ByteBuffer.allocate(0);
+        byte[] continuationFrameHeader = new byte[9];
+        continuationFrameHeader[3] = FrameType.CONTINUATION.getIdByte();
+        ByteUtil.set31Bits(continuationFrameHeader, 5, 3);
+        for (int i = 0; i < 5; i++) {
+            writeFrame(continuationFrameHeader, emptyPayload);
+        }
+        // End of headers
+        continuationFrameHeader[4] = 0x04;
+        writeFrame(continuationFrameHeader, emptyPayload);
+
+        sendPing();
+
+        // A single reset for the stream and then the ping response
+        parser.readFrame(true);
+        parser.readFrame(true);
+
+        Assert.assertEquals("3-RST-[1]\n" +
+                "0-Ping-Ack-[0,0,0,0,0,0,0,0]\n", output.getTrace());
+        output.clearTrace();
+
+        // The connection must still be usable
+        sendSimpleGetRequest(5);
+        readSimpleGetResponse();
+        Assert.assertEquals(getSimpleResponseTrace(5), output.getTrace());
+    }
+
+
     private void doInvalidPseudoHeaderTest(List<Header> headers) throws Exception {
         http2Connect();
 

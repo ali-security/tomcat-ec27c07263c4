@@ -249,6 +249,9 @@ class Http2Parser {
 
         swallow(streamId, padLength, true);
 
+        // Validate the headers so far
+        hpackDecoder.getHeaderEmitter().validateHeaders();
+
         if (Flags.isEndOfHeaders(flags)) {
             onHeadersComplete(streamId);
         } else {
@@ -373,6 +376,9 @@ class Http2Parser {
 
         readHeaderPayload(streamId, payloadSize);
 
+        // Validate the headers so far
+        hpackDecoder.getHeaderEmitter().validateHeaders();
+
         if (Flags.isEndOfHeaders(flags)) {
             onHeadersComplete(streamId);
             headersCurrentStream = -1;
@@ -439,8 +445,6 @@ class Http2Parser {
                         connectionId, Integer.valueOf(streamId)), Http2Error.ENHANCE_YOUR_CALM);
             }
         }
-
-        hpackDecoder.getHeaderEmitter().validateHeaders();
     }
 
 

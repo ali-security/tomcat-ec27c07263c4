@@ -326,6 +326,9 @@ public class Stream extends AbstractStream implements HeaderEmitter {
             return;
         }
 
+        // The stream is going to be reset. Swallow any further headers for
+        // this stream rather than processing (and rejecting) them again.
+        handler.getHpackDecoder().setHeaderEmitter(Http2UpgradeHandler.HEADER_SINK);
         throw new StreamException(headerStateErrorMsg, Http2Error.PROTOCOL_ERROR,
                 getIdentifier().intValue());
     }

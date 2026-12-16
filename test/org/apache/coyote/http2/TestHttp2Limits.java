@@ -122,7 +122,7 @@ public class TestHttp2Limits extends Http2TestBase {
         // 500ms per frame write delay to give server a chance to process the
         // stream reset and the connection reset before the request is fully
         // sent.
-        doTestHeaderLimits(1, 32*1024, 1024, 500, 2);
+        doTestHeaderLimits(1, 32*1024, 1024, 500, 3);
     }
 
 
@@ -250,6 +250,26 @@ public class TestHttp2Limits extends Http2TestBase {
                 Assert.assertNull(e);
             }
             // Else is non-null as expected for a connection reset
+            break;
+        }
+        case 3: {
+            // Expect a stream reset
+            parser.readFrame(true);
+            Assert.assertEquals("3-RST-[11]\n", output.getTrace());
+            output.clearTrace();
+
+            // Then a connection reset. On some platform / Connector
+            // combinations (e.g. Windows / APR), the TCP connection close will
+            // be processed before the client gets a chance to read the
+            // connection close frame.
+            try {
+                parser.readFrame(true);
+                String trace = output.getTrace();
+                Assert.assertTrue(trace, trace.startsWith("0-Goaway-["));
+                Assert.assertTrue(trace, trace.contains("]-[11]-["));
+            } catch (IOException ioe) {
+                // Expected on some platforms
+            }
             break;
         }
         default: {

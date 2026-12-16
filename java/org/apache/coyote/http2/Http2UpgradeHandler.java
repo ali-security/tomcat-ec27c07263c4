@@ -96,7 +96,7 @@ public class Http2UpgradeHandler extends AbstractStream implements InternalHttpU
 
     private static final String HTTP2_SETTINGS_HEADER = "HTTP2-Settings";
 
-    private static final HeaderSink HEADER_SINK = new HeaderSink();
+    protected static final HeaderSink HEADER_SINK = new HeaderSink();
 
     private final String connectionId;
 
