@@ -16,6 +16,9 @@
  */
 package org.apache.coyote.http2;
 
+import java.io.IOException;
+import java.net.SocketTimeoutException;
+
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -69,6 +72,47 @@ public class TestHttp2Timeouts extends Http2TestBase {
 
         parser.readFrame(true);
         Assert.assertEquals("3-RST-[11]\n", output.getTrace());
+    }
+
+
+    /*
+     * CVE-2019-10072. Large response that exhausts the connection flow control
+     * window. The stream window is large enough for the whole response so only
+     * the connection window limits the write. The client never sends a
+     * WINDOW_UPDATE for the connection so, once the write timeout expires, the
+     * server must close the connection rather than leave the thread writing the
+     * response waiting indefinitely for a connection window allocation.
+     */
+    @Test
+    public void testClientWithEmptyConnectionWindowLargeResponse() throws Exception {
+        sendSettings(0, false, new SettingValue(Setting.INITIAL_WINDOW_SIZE.getId(), 1024 * 1024));
+        sendLargeGetRequest(3);
+
+        boolean closed = false;
+        long start = System.nanoTime();
+        try {
+            // Read frames until the connection is closed by the server or the
+            // client socket timeout (30s) expires
+            while (true) {
+                parser.readFrame(true);
+            }
+        } catch (SocketTimeoutException ste) {
+            // Connection left open with the server waiting for an allocation
+        } catch (IOException ioe) {
+            // Connection closed by the server
+            closed = true;
+        }
+        long durationMillis = (System.nanoTime() - start) / 1000000;
+
+        String trace = output.getTrace();
+        // Some of the response must have been written (until the connection
+        // window was exhausted) ...
+        Assert.assertTrue(trace, trace.contains("3-HeadersStart"));
+        Assert.assertTrue(trace, trace.contains("3-Body-"));
+        // ... but not all of it
+        Assert.assertFalse(trace, trace.contains("3-EndOfStream"));
+        Assert.assertTrue("Connection not closed after " + durationMillis +
+                "ms while waiting for a connection window allocation", closed);
     }
 
 
