@@ -601,4 +601,161 @@ public class TestHttp11InputBuffer extends TomcatBaseTest {
             return true;
         }
     }
+
+
+    @Test
+    public void testInvalidContentLength01() {
+        doTestInvalidContentLength("12\u000734");
+    }
+
+
+    /*
+     * A bare CR in the content-length value must not be silently dropped
+     * (which would result in a content-length of 1234) as a proxy in front of
+     * Tomcat may interpret the header differently.
+     */
+    @Test
+    public void testInvalidContentLengthBareCR() {
+        doTestInvalidContentLength("12\r34");
+    }
+
+
+    @Test
+    public void testInvalidContentLengthDoubleCR() {
+        doTestInvalidContentLength("1234\r\r");
+    }
+
+
+    /*
+     * The invalid content-length is split across two reads at the bare CR.
+     */
+    @Test
+    public void testInvalidContentLengthBareCRSplit() {
+        String[] request = new String[2];
+        request[0] =
+                "POST /test HTTP/1.1" + SimpleHttpClient.CRLF +
+                "Host: localhost:8080" + SimpleHttpClient.CRLF +
+                "Content-Length: 12" + SimpleHttpClient.CR;
+        request[1] =
+                "34" + SimpleHttpClient.CRLF +
+                "Connection: close" + SimpleHttpClient.CRLF +
+                SimpleHttpClient.CRLF;
+
+        doTestInvalidContentLength(request);
+    }
+
+
+    /*
+     * The invalid content-length is split across two reads after the invalid
+     * character so the remainder of the line is skipped in a second read.
+     */
+    @Test
+    public void testInvalidContentLengthCtlSplit() {
+        String[] request = new String[2];
+        request[0] =
+                "POST /test HTTP/1.1" + SimpleHttpClient.CRLF +
+                "Host: localhost:8080" + SimpleHttpClient.CRLF +
+                "Content-Length: 12\u0007";
+        request[1] =
+                "34" + SimpleHttpClient.CRLF +
+                "Connection: close" + SimpleHttpClient.CRLF +
+                SimpleHttpClient.CRLF;
+
+        doTestInvalidContentLength(request);
+    }
+
+
+    private void doTestInvalidContentLength(String contentLength) {
+        String[] request = new String[1];
+        request[0] =
+                "POST /test HTTP/1.1" + SimpleHttpClient.CRLF +
+                "Host: localhost:8080" + SimpleHttpClient.CRLF +
+                "Content-Length: " + contentLength + SimpleHttpClient.CRLF +
+                "Connection: close" + SimpleHttpClient.CRLF +
+                SimpleHttpClient.CRLF;
+
+        doTestInvalidContentLength(request);
+    }
+
+
+    private void doTestInvalidContentLength(String[] request) {
+        InvalidClient client = new InvalidClient(request);
+
+        client.doRequest();
+        assertTrue(client.getResponseLine(), client.isResponse400());
+        assertTrue(client.isResponseBodyOK());
+    }
+
+
+    /*
+     * Headers (other than content-length) with an invalid value are ignored.
+     */
+    @Test
+    public void testInvalidHeaderValueCtl() {
+        doTestInvalidHeaderValue("ab\u0007cd");
+    }
+
+
+    @Test
+    public void testInvalidHeaderValueBareCR() {
+        doTestInvalidHeaderValue("ab\rcd");
+    }
+
+
+    private void doTestInvalidHeaderValue(String headerValue) {
+        Bug51557Client client = new Bug51557Client("X-Bug51557Invalid",
+                headerValue);
+
+        client.doRequest();
+        assertTrue(client.isResponse200());
+        assertEquals("abcd", client.getResponseBody());
+        assertTrue(client.isResponseBodyOK());
+    }
+
+
+    /**
+     * Invalid request test client.
+     */
+    private class InvalidClient extends SimpleHttpClient {
+
+        private final String[] request;
+
+        public InvalidClient(String[] request) {
+            this.request = request;
+        }
+
+        private Exception doRequest() {
+
+            Tomcat tomcat = getTomcatInstance();
+
+            Context root = tomcat.addContext("", TEMP_DIR);
+            Tomcat.addServlet(root, "test", new TesterServlet());
+            root.addServletMappingDecoded("/test", "test");
+
+            try {
+                tomcat.start();
+                setPort(tomcat.getConnector().getLocalPort());
+
+                // Open connection
+                connect();
+
+                setRequest(request);
+                processRequest(); // blocks until response has been read
+
+                // Close the connection
+                disconnect();
+            } catch (Exception e) {
+                return e;
+            }
+            return null;
+        }
+
+        @Override
+        public boolean isResponseBodyOK() {
+            if (getResponseBody() == null) {
+                return false;
+            }
+            return true;
+        }
+    }
 }

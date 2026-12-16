@@ -795,7 +795,7 @@ public class Http11InputBuffer implements InputBuffer, ApplicationBufferHandler 
                 // ignore the header
                 headerData.lastSignificantChar = pos;
                 byteBuffer.position(byteBuffer.position() - 1);
-                return skipLine();
+                return skipLine(false);
             }
 
             // chr is next byte of header name. Convert to lowercase.
@@ -806,7 +806,7 @@ public class Http11InputBuffer implements InputBuffer, ApplicationBufferHandler 
 
         // Skip the line and ignore the header
         if (headerParsePos == HeaderParsePosition.HEADER_SKIPLINE) {
-            return skipLine();
+            return skipLine(false);
         }
 
         //
@@ -851,10 +851,19 @@ public class Http11InputBuffer implements InputBuffer, ApplicationBufferHandler 
                     }
 
                     chr = byteBuffer.get();
-                    if (chr == Constants.CR) {
-                        // Skip
+                    if (chr == Constants.CR && headerData.prevChr != Constants.CR) {
+                        // CR is only permitted at the start of a CRLF sequence.
+                        // Possible start of CRLF - process the next byte.
                     } else if (chr == Constants.LF) {
+                        // CRLF or LF is an acceptable line terminator
                         eol = true;
+                    } else if (headerData.prevChr == Constants.CR) {
+                        // Invalid value - also need to delete header
+                        return skipLine(true);
+                    } else if (chr != Constants.HT && ((chr >= 0 && chr < 32) || chr == 127)) {
+                        // Invalid value (control character) - also need to
+                        // delete header
+                        return skipLine(true);
                     } else if (chr == Constants.SP || chr == Constants.HT) {
                         byteBuffer.put(headerData.realPos, chr);
                         headerData.realPos++;
@@ -863,6 +872,9 @@ public class Http11InputBuffer implements InputBuffer, ApplicationBufferHandler 
                         headerData.realPos++;
                         headerData.lastSignificantChar = headerData.realPos;
                     }
+                    // Retained across calls so that a CRLF split between two
+                    // reads is still validated correctly
+                    headerData.prevChr = chr;
                 }
 
                 // Ignore whitespaces at the end of the line
@@ -902,7 +914,27 @@ public class Http11InputBuffer implements InputBuffer, ApplicationBufferHandler 
     }
 
 
-    private HeaderParseStatus skipLine() throws IOException {
+    private HeaderParseStatus skipLine(boolean deleteHeader) throws IOException {
+        // The header name is required to determine if the invalid header has
+        // to be rejected. The header name is only available once the header
+        // has been created. If the header has been created then deleteHeader
+        // will be true.
+        if (deleteHeader) {
+            if (headers.getName(headers.size() - 1).equalsIgnoreCase("content-length")) {
+                // Malformed content-length headers must always be rejected
+                // RFC 9112, section 6.3, bullet 5.
+                // Retained across calls in case the rest of the line has not
+                // been received yet.
+                headerData.rejectHeader = true;
+            } else {
+                // Only need to delete the header if the request isn't going to
+                // be rejected (it will be the most recent one)
+                headers.removeHeader(headers.size() - 1);
+            }
+        }
+
+        // Parse the rest of the invalid header so we can construct a useful
+        // exception and/or debug message.
         headerParsePos = HeaderParsePosition.HEADER_SKIPLINE;
         boolean eol = false;
 
@@ -926,13 +958,18 @@ public class Http11InputBuffer implements InputBuffer, ApplicationBufferHandler 
                 headerData.lastSignificantChar = pos;
             }
         }
-        if (log.isDebugEnabled()) {
-            log.debug(sm.getString("iib.invalidheader",
+        if (headerData.rejectHeader || log.isDebugEnabled()) {
+            String message = sm.getString("iib.invalidheader",
                     new String(byteBuffer.array(), headerData.start,
                             headerData.lastSignificantChar - headerData.start + 1,
-                            StandardCharsets.ISO_8859_1)));
+                            StandardCharsets.ISO_8859_1));
+            if (headerData.rejectHeader) {
+                throw new IllegalArgumentException(message);
+            }
+            log.debug(message);
         }
 
+        headerData.prevChr = 0;
         headerParsePos = HeaderParsePosition.HEADER_START;
         return HeaderParseStatus.HAVE_MORE_HEADERS;
     }
@@ -1013,11 +1050,23 @@ public class Http11InputBuffer implements InputBuffer, ApplicationBufferHandler 
          * header name and is created after the name has been parsed.
          */
         MessageBytes headerValue = null;
+        /**
+         * When parsing header value: the previous byte read. Used to ensure
+         * that CR only appears as part of a CRLF line terminator.
+         */
+        byte prevChr = 0;
+        /**
+         * When skipping broken header line: the header is invalid and the
+         * request must be rejected once the rest of the line has been read.
+         */
+        boolean rejectHeader = false;
         public void recycle() {
             start = 0;
             realPos = 0;
             lastSignificantChar = 0;
             headerValue = null;
+            prevChr = 0;
+            rejectHeader = false;
         }
     }
 
