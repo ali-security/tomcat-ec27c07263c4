@@ -524,6 +524,74 @@ public class TestDefaultServlet extends TomcatBaseTest {
     }
 
     /*
+     * CVE-2017-5664: an error page served by the DefaultServlet must be
+     * processed as a GET regardless of the original request method, else a
+     * DELETE of a missing resource deletes the error page itself.
+     */
+    @Test
+    public void testCustomErrorPageDeleteDefaultServlet() throws Exception {
+        doTestCustomErrorPageDelete(DefaultServlet.class.getName());
+    }
+
+    @Test
+    public void testCustomErrorPageDeleteWebdavServlet() throws Exception {
+        doTestCustomErrorPageDelete(WebdavServlet.class.getName());
+    }
+
+    private void doTestCustomErrorPageDelete(String servletClass) throws Exception {
+        File appDir = new File(getTemporaryDirectory(), "MyApp");
+        File webInf = new File(appDir, "WEB-INF");
+        addDeleteOnTearDown(appDir);
+        if (!webInf.mkdirs() && !webInf.isDirectory()) {
+            fail("Unable to create directory [" + webInf + "]");
+        }
+
+        File webxml = new File(appDir, "WEB-INF/web.xml");
+        try (FileOutputStream fos = new FileOutputStream(webxml);
+                Writer w = new OutputStreamWriter(fos, "UTF-8");) {
+            w.write("<?xml version='1.0' encoding='UTF-8'?>\n"
+                    + "<web-app xmlns='http://java.sun.com/xml/ns/j2ee' "
+                    + " xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'"
+                    + " xsi:schemaLocation='http://java.sun.com/xml/ns/j2ee "
+                    + " http://java.sun.com/xml/ns/j2ee/web-app_2_4.xsd'"
+                    + " version='2.4'>\n"
+                    + "<servlet>\n<servlet-name>default</servlet-name>\n"
+                    + "<servlet-class>" + servletClass + "</servlet-class>\n"
+                    + "<init-param>\n<param-name>readonly</param-name>\n"
+                    + "<param-value>false</param-value>\n</init-param>\n"
+                    + "</servlet>\n"
+                    + "<servlet-mapping>\n<servlet-name>default</servlet-name>\n"
+                    + "<url-pattern>/</url-pattern>\n</servlet-mapping>\n"
+                    + "<error-page>\n<error-code>404</error-code>\n"
+                    + "<location>/404.html</location>\n</error-page>\n"
+                    + "</web-app>\n");
+        }
+
+        File error404 = new File(appDir, "404.html");
+        try (FileOutputStream fos = new FileOutputStream(error404);
+                Writer w = new OutputStreamWriter(fos, "ISO-8859-1")) {
+            w.write("It is 404.html");
+        }
+
+        Tomcat tomcat = getTomcatInstance();
+        String contextPath = "/MyApp";
+        tomcat.addWebapp(null, contextPath, appDir.getAbsolutePath());
+        tomcat.start();
+
+        TestCustomErrorClient client =
+                new TestCustomErrorClient(tomcat.getConnector().getLocalPort());
+
+        client.reset();
+        client.setRequest(new String[] {
+                "DELETE /MyApp/missing HTTP/1.0" + CRLF + CRLF });
+        client.connect();
+        client.processRequest();
+        assertTrue(client.getResponseLine(), client.isResponse404());
+        assertEquals("It is 404.html", client.getResponseBody());
+        assertTrue("Error page was deleted", error404.isFile());
+    }
+
+    /*
      * Test what happens if a custom 404 page is configured,
      * but its file is actually missing.
      */

@@ -32,6 +32,7 @@ import java.util.Stack;
 import java.util.TimeZone;
 import java.util.Vector;
 
+import javax.servlet.DispatcherType;
 import javax.servlet.RequestDispatcher;
 import javax.servlet.ServletContext;
 import javax.servlet.ServletException;
@@ -323,6 +324,14 @@ public class WebdavServlet
         throws ServletException, IOException {
 
         final String path = getRelativePath(req);
+
+        // Error page check needs to come before special path check since
+        // custom error pages are often located below WEB-INF so they are
+        // not directly accessible.
+        if (req.getDispatcherType() == DispatcherType.ERROR) {
+            doGet(req, resp);
+            return;
+        }
 
         // Block access to special subdirectories.
         // DefaultServlet assumes it services resources from the root of the web app
