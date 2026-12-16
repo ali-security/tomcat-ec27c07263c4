@@ -428,6 +428,136 @@ public class TestChunkedInputFilter extends TomcatBaseTest {
         }
     }
 
+    /*
+     * CVE-2023-45648: trailer field names must be validated in the same way as
+     * standard header names. Before the fix any byte other than ':' was
+     * accepted as part of a trailer field name.
+     */
+    @Test
+    public void testTrailerHeaderNameNonTokenSpace() throws Exception {
+        doTestTrailerHeaderInvalid("x-trailer 1: Value1");
+    }
+
+    @Test
+    public void testTrailerHeaderNameNonTokenAt() throws Exception {
+        doTestTrailerHeaderInvalid("x@trailer: Value1");
+    }
+
+    @Test
+    public void testTrailerHeaderNameControl() throws Exception {
+        doTestTrailerHeaderInvalid("x-trailer\u000b1: Value1");
+    }
+
+    /*
+     * CVE-2023-45648: trailer field values must be validated in the same way
+     * as standard header values. Before the fix control characters were
+     * accepted as part of a trailer field value.
+     */
+    @Test
+    public void testTrailerHeaderValueControlVT() throws Exception {
+        doTestTrailerHeaderInvalid("x-trailer1: Value\u000b1");
+    }
+
+    @Test
+    public void testTrailerHeaderValueControlNul() throws Exception {
+        doTestTrailerHeaderInvalid("x-trailer1: Value\u00001");
+    }
+
+    @Test
+    public void testTrailerHeaderValueControlDel() throws Exception {
+        doTestTrailerHeaderInvalid("x-trailer1: Value\u007f1");
+    }
+
+    private void doTestTrailerHeaderInvalid(String trailer) throws Exception {
+        // Setup Tomcat instance
+        Tomcat tomcat = getTomcatInstance();
+
+        // No file system docBase required
+        Context ctx = tomcat.addContext("", null);
+
+        // Configure allowed trailer headers
+        tomcat.getConnector().setProperty("allowedTrailerHeaders", "X-Trailer1,X-Trailer2");
+
+        EchoHeaderServlet servlet = new EchoHeaderServlet(false);
+        Tomcat.addServlet(ctx, "servlet", servlet);
+        ctx.addServletMappingDecoded("/", "servlet");
+
+        tomcat.start();
+
+        String[] request = new String[]{
+            "POST /echo-params.jsp HTTP/1.1" + SimpleHttpClient.CRLF +
+            "Host: any" + SimpleHttpClient.CRLF +
+            "Transfer-encoding: chunked" + SimpleHttpClient.CRLF +
+            "Content-Type: application/x-www-form-urlencoded" +
+                    SimpleHttpClient.CRLF +
+            "Connection: close" + SimpleHttpClient.CRLF +
+            SimpleHttpClient.CRLF +
+            "3" + SimpleHttpClient.CRLF +
+            "a=0" + SimpleHttpClient.CRLF +
+            "4" + SimpleHttpClient.CRLF +
+            "&b=1" + SimpleHttpClient.CRLF +
+            "0" + SimpleHttpClient.CRLF +
+            trailer + SimpleHttpClient.CRLF +
+            SimpleHttpClient.CRLF };
+
+        TrailerClient client =
+                new TrailerClient(tomcat.getConnector().getLocalPort());
+        client.setRequest(request);
+
+        client.connect();
+        client.processRequest();
+
+        // The invalid trailer must be rejected rather than processed
+        assertTrue(client.getResponseLine(), client.isResponse500());
+        assertTrue(servlet.getExceptionDuringRead());
+    }
+
+    @Test
+    public void testTrailerHeaderValueWithTab() throws Exception {
+        // Setup Tomcat instance
+        Tomcat tomcat = getTomcatInstance();
+
+        // No file system docBase required
+        Context ctx = tomcat.addContext("", null);
+
+        // Configure allowed trailer headers
+        tomcat.getConnector().setProperty("allowedTrailerHeaders", "X-Trailer1,X-Trailer2");
+
+        EchoHeaderServlet servlet = new EchoHeaderServlet(true);
+        Tomcat.addServlet(ctx, "servlet", servlet);
+        ctx.addServletMappingDecoded("/", "servlet");
+
+        tomcat.start();
+
+        String[] request = new String[]{
+            "POST /echo-params.jsp HTTP/1.1" + SimpleHttpClient.CRLF +
+            "Host: any" + SimpleHttpClient.CRLF +
+            "Transfer-encoding: chunked" + SimpleHttpClient.CRLF +
+            "Content-Type: application/x-www-form-urlencoded" +
+                    SimpleHttpClient.CRLF +
+            "Connection: close" + SimpleHttpClient.CRLF +
+            SimpleHttpClient.CRLF +
+            "3" + SimpleHttpClient.CRLF +
+            "a=0" + SimpleHttpClient.CRLF +
+            "4" + SimpleHttpClient.CRLF +
+            "&b=1" + SimpleHttpClient.CRLF +
+            "0" + SimpleHttpClient.CRLF +
+            "x-trailer1: Test\tValue1" + SimpleHttpClient.CRLF +
+            SimpleHttpClient.CRLF };
+
+        TrailerClient client =
+                new TrailerClient(tomcat.getConnector().getLocalPort());
+        client.setRequest(request);
+
+        client.connect();
+        client.processRequest();
+
+        // HT remains valid in a trailer value
+        assertTrue(client.getResponseLine(), client.isResponse200());
+        assertEquals("nullnull7Test\tValue1null", client.getResponseBody());
+        assertFalse(servlet.getExceptionDuringRead());
+    }
+
     private static class EchoHeaderServlet extends HttpServlet {
         private static final long serialVersionUID = 1L;
 
